@@ -542,13 +542,13 @@ function createUniqueProductImage(level: MembershipLevel, name: string, variantK
 const levelPriceRange: Record<MembershipLevel, { min: number; max: number }> = {
   // Tuned so that sum(cost) * commission / 100 across all submissions
   // falls within the target total-earning range per membership level.
-  // normal: 30 × 0.5%  → $5–$8
+  // normal: 30 × 0.5%  → $1.50–$6.75
   // silver: 35 × 0.75% → $50–$100
   // gold:   40 × 1%    → $150–$250
   // platinum: 45 × 1.5% → $300–$450
   // diamond: 50 × 2%   → $500–$650
   trial: { min: 5, max: 15 },
-  normal: { min: 34, max: 53 },
+  normal: { min: 10, max: 45 },
   silver: { min: 191, max: 380 },
   gold: { min: 375, max: 625 },
   platinum: { min: 445, max: 666 },

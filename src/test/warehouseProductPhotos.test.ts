@@ -49,6 +49,8 @@ describe('warehouse product photos', () => {
 
       expect(baseProduct?.image).toBe(getWarehouseProductPhoto(level, 'Phone Silicone Case'));
       expect(variant?.image).toBe(baseProduct?.image);
+      expect(products.every(product => product.price >= 10 && product.price <= 45)).toBe(true);
+      expect(new Set(products.map(product => product.price)).size).toBeGreaterThan(1);
     }
   });
 
