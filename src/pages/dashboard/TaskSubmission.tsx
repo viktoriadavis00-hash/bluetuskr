@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useNavigate } from 'react-router-dom';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { getCarouselProducts, fetchCarouselProductsFromCloud, subscribeCarouselProducts, type CarouselProduct } from '@/lib/contentStore';
-import { addSubmission, getTodaySubmissions, getGroupSubmissions, getPendingProduct, setPendingProduct, clearPendingProduct, loadSubmissions, getTaskSetProfitRangeError, type PendingProduct } from '@/lib/submissionStore';
+import { addSubmission, getTodaySubmissions, getGroupSubmissions, getPendingProduct, setPendingProduct, clearPendingProduct, loadSubmissions, getTaskSetProfitRangeError, calculatePremiumComboProfit, type PendingProduct } from '@/lib/submissionStore';
 import { getUpgradeTarget } from '@/lib/upgradeStore';
 import { fetchProfile, holdFundsForTask, releaseOnHoldFundsToBalance, creditReferrerCloud, type ProfileData } from '@/lib/profileStore';
 import { supabase } from '@/integrations/supabase/client';
@@ -390,7 +390,13 @@ export default function TaskSubmission() {
   const premiumCommissionRate = isPremiumPosition ? (premiumComboData?.commission ?? commissionRate) : commissionRate;
   const displayName = isPremiumPosition ? premiumComboData.name : (currentProduct?.name || 'Product');
   const displayCost = isPremiumPosition ? premiumComboData.amount : cost;
-  const displayProfit = isPremiumPosition ? +(premiumComboData.amount * premiumCommissionRate / 100).toFixed(2) : profit;
+  const displayProfit = isPremiumPosition
+    ? calculatePremiumComboProfit(
+      premiumComboData.price1 ?? premiumComboData.amount,
+      premiumComboData.price1 == null ? 0 : (premiumComboData.price2 ?? 0),
+      premiumCommissionRate,
+    )
+    : profit;
   const displayImage = isPremiumPosition ? (premiumComboData.image || currentProduct?.image || '') : (currentProduct?.image || '');
 
   const pendingProduct = getPendingProduct(user.id);
@@ -486,7 +492,13 @@ export default function TaskSubmission() {
     const curProfit = +(curCost * curCommission / 100).toFixed(2);
     const curName = curIsPremium ? curPremiumData.name : (curProd?.name || 'Product');
     const curCostDisp = curIsPremium ? curPremiumData.amount : curCost;
-    const curProfitDisp = curIsPremium ? +(curPremiumData.amount * (curPremiumData?.commission ?? curCommission) / 100).toFixed(2) : curProfit;
+    const curProfitDisp = curIsPremium
+      ? calculatePremiumComboProfit(
+        curPremiumData.price1 ?? curPremiumData.amount,
+        curPremiumData.price1 == null ? 0 : (curPremiumData.price2 ?? 0),
+        curPremiumData?.commission ?? curCommission,
+      )
+      : curProfit;
     const curImage = curIsPremium ? (curPremiumData.image || curProd?.image || '') : (curProd?.image || '');
     const curCommRate = curIsPremium ? (curPremiumData?.commission ?? curCommission) : curCommission;
 
@@ -557,7 +569,7 @@ export default function TaskSubmission() {
         productImage: curImage,
         cost: taskCost,
         commission: curCommRate,
-        profit: isPremium ? curProfitDisp + (secondProduct?.profit || 0) : curProfitDisp,
+        profit: curProfitDisp,
         group: groupForStart,
         isPremium: !!isPremium,
         productIndex: effIdx,
@@ -690,7 +702,7 @@ export default function TaskSubmission() {
         toast.success(`Pending product submitted! Earned $${pendingProduct.profit.toFixed(2)}`);
       }
     } else if (lockedProduct) {
-      const currentProfit = lockedProduct.profit + (lockedProduct.secondProduct?.profit || 0);
+      const currentProfit = lockedProduct.profit;
       const totalCost = lockedProduct.cost + (lockedProduct.secondProduct?.cost || 0);
 
       await loadSubmissions(user.id);

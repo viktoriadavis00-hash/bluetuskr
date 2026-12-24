@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useRef, ReactNode } fro
 import { fetchPlatformSetting, savePlatformSetting, subscribePlatformSetting } from '@/lib/platformStateStore';
 import { useAuth } from '@/context/AuthContext';
 import { hasAdminAccess } from '@/lib/userStore';
+import { MEMBERSHIP_LIMITS, TASK_PROFIT_RANGES, type MembershipLevel } from '@/types/membership';
 
 export interface CheckInMilestone {
   day: number;
@@ -27,6 +28,16 @@ export interface ActivityData {
   employeeLevels: EmployeeLevel[];
 }
 
+function baseProfitLabel(level: MembershipLevel) {
+  const { min, max } = TASK_PROFIT_RANGES[level];
+  return `$${min}-$${max}/set`;
+}
+
+function baseProfitPerk(level: MembershipLevel) {
+  const { min, max } = TASK_PROFIT_RANGES[level];
+  return `Base profit of $${min}-$${max} per ${MEMBERSHIP_LIMITS[level]}-product set, excluding Premium Combos`;
+}
+
 const defaultData: ActivityData = {
   checkInProgram: [
     { day: 5, reward: '$800' },
@@ -35,23 +46,23 @@ const defaultData: ActivityData = {
   ],
   checkInTerms: 'Every user is required to complete 2 sets a day to be entitled for this program. Withdrawable incentives are to be credited to your account consecutively on 5, 15 & 30 days.',
   membershipData: [
-    { level: 'Normal', deposit: '$99', dailyTasks: 30, commission: '0.50%' },
-    { level: 'Silver', deposit: '$399', dailyTasks: 35, commission: '0.75%' },
-    { level: 'Gold', deposit: '$999', dailyTasks: 40, commission: '1.00%' },
-    { level: 'Platinum', deposit: '$3,999', dailyTasks: 45, commission: '1.25%' },
-    { level: 'Diamond', deposit: '$7,999', dailyTasks: 50, commission: '1.50%' },
+    { level: 'Normal', deposit: '$99', dailyTasks: 30, commission: baseProfitLabel('normal') },
+    { level: 'Silver', deposit: '$399', dailyTasks: 35, commission: baseProfitLabel('silver') },
+    { level: 'Gold', deposit: '$999', dailyTasks: 40, commission: baseProfitLabel('gold') },
+    { level: 'Platinum', deposit: '$3,999', dailyTasks: 45, commission: baseProfitLabel('platinum') },
+    { level: 'Diamond', deposit: '$7,999', dailyTasks: 50, commission: baseProfitLabel('diamond') },
   ],
   employeeLevels: [
-    { level: 'Normal', perks: ['Normal users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', 'Profits of 0.50% per Product - 30 products per set', 'No access to other premium features'] },
-    { level: 'Silver', perks: ['Silver users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', 'Profits of 0.75% per Product - 35 products per set', 'No access to other premium features'] },
-    { level: 'Gold', perks: ['Gold users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', 'Profits of 1.00% per Product - 40 products per set', 'No access to other premium features'] },
-    { level: 'Platinum', perks: ['Platinum users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', 'Profits of 1.25% per Product - 45 products per set', 'No access to other premium features'] },
-    { level: 'Diamond', perks: ['Diamond users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', 'Profits of 1.50% per Product - 50 products per set', 'No access to other premium features'] },
+    { level: 'Normal', perks: ['Normal users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', baseProfitPerk('normal'), 'No access to other premium features'] },
+    { level: 'Silver', perks: ['Silver users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', baseProfitPerk('silver'), 'No access to other premium features'] },
+    { level: 'Gold', perks: ['Gold users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', baseProfitPerk('gold'), 'No access to other premium features'] },
+    { level: 'Platinum', perks: ['Platinum users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', baseProfitPerk('platinum'), 'No access to other premium features'] },
+    { level: 'Diamond', perks: ['Diamond users are assigned general usage access to data collection', 'Applicable to most data collection situations of light to medium level of usage involving the Products', baseProfitPerk('diamond'), 'No access to other premium features'] },
   ],
 };
 
 const STORAGE_KEY = 'activity-data-v7';
-const ACTIVITY_SCHEMA_VERSION = 3;
+const ACTIVITY_SCHEMA_VERSION = 4;
 
 function normalizeActivityData(value: unknown): ActivityData {
   const parsed = (typeof value === 'object' && value !== null ? value : {}) as Partial<ActivityData> & { schemaVersion?: number };

@@ -1,5 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
-import { MEMBERSHIP_LABELS, type MembershipLevel } from '@/types/membership';
+import { MEMBERSHIP_LABELS, TASK_PROFIT_RANGES, type MembershipLevel } from '@/types/membership';
 
 export interface ProductSubmissionRecord {
   id: string;
@@ -35,14 +35,11 @@ export interface PendingProduct {
   };
 }
 
-const TASK_PROFIT_RANGES: Record<MembershipLevel, { min: number; max: number }> = {
-  trial: { min: 1, max: 4 },
-  normal: { min: 5, max: 8 },
-  silver: { min: 22, max: 35 },
-  gold: { min: 45, max: 75 },
-  platinum: { min: 85, max: 105 },
-  diamond: { min: 150, max: 200 },
-};
+export function calculatePremiumComboProfit(primaryCost: number, secondaryCost: number, commission: number): number {
+  const primaryProfit = +(primaryCost * commission / 100).toFixed(2);
+  const secondaryProfit = +(secondaryCost * commission / 100).toFixed(2);
+  return +(primaryProfit + secondaryProfit).toFixed(2);
+}
 
 export function getTaskSetProfitRangeError({
   previousSubmissions,

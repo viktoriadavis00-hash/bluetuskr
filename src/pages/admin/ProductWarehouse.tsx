@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
-import { MEMBERSHIP_LABELS, type MembershipLevel } from '@/types/membership';
+import { MEMBERSHIP_LABELS, MEMBERSHIP_LIMITS, TASK_PROFIT_RANGES, type MembershipLevel } from '@/types/membership';
 import { Plus, Trash2, Package, Image as ImageIcon, Edit, Users, Upload, X, Lock, Unlock } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -540,19 +540,12 @@ function createUniqueProductImage(level: MembershipLevel, name: string, variantK
 }
 
 const levelPriceRange: Record<MembershipLevel, { min: number; max: number }> = {
-  // Tuned so that sum(cost) * commission / 100 across all submissions
-  // falls within the target total-earning range per membership level.
-  // normal: 30 × 0.5%  → $1.50–$6.75
-  // silver: 35 × 0.75% → $50–$100
-  // gold:   40 × 1%    → $150–$250
-  // platinum: 45 × 1.5% → $300–$450
-  // diamond: 50 × 2%   → $500–$650
   trial: { min: 5, max: 15 },
-  normal: { min: 10, max: 45 },
-  silver: { min: 191, max: 380 },
-  gold: { min: 375, max: 625 },
-  platinum: { min: 445, max: 666 },
-  diamond: { min: 500, max: 650 },
+  normal: { min: 10, max: 49 },
+  silver: { min: 150, max: 399 },
+  gold: { min: 550, max: 990 },
+  platinum: { min: 1050, max: 2050 },
+  diamond: { min: 3050, max: 6050 },
 };
 
 const levelConfig: Record<MembershipLevel, { count: number; commission: number; dayCount: number }> = {
@@ -567,6 +560,27 @@ const levelConfig: Record<MembershipLevel, { count: number; commission: number; 
 function clampPrice(price: number, level: MembershipLevel): number {
   const { min, max } = levelPriceRange[level];
   return Math.max(min, Math.min(max, price));
+}
+
+function generatePrice(level: MembershipLevel, seed: number): number {
+  const { min, max } = levelPriceRange[level];
+  const rng = seededRandom(seed);
+  rng();
+  rng();
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+function applyTaskProfitCommission(products: Product[], level: MembershipLevel): Product[] {
+  if (level === 'trial' || products.length === 0) return products;
+
+  const taskProducts = products.slice(0, MEMBERSHIP_LIMITS[level]);
+  const totalCost = taskProducts.reduce((sum, product) => sum + product.price, 0);
+  if (totalCost <= 0) throw new Error(`Cannot calculate task commission for ${level} products with no value.`);
+
+  const { min, max } = TASK_PROFIT_RANGES[level];
+  const targetProfit = (min + max) / 2;
+  const commission = targetProfit * 100 / totalCost;
+  return products.map(product => ({ ...product, commission }));
 }
 
 // Curated product photo IDs from Unsplash — real products only, no landscapes
@@ -711,8 +725,9 @@ function generateExpandedPool(level: MembershipLevel): { name: string; price: nu
   const pool: { name: string; price: number; desc: string; img: string }[] = [];
   const usedNames = new Set<string>();
 
-  for (const item of baseProducts) {
-    pool.push({ ...item, price: clampPrice(item.price, level) });
+  for (const [index, item] of baseProducts.entries()) {
+    const price = level === 'trial' ? clampPrice(item.price, level) : generatePrice(level, index + 1);
+    pool.push({ ...item, price });
     usedNames.add(item.name);
   }
 
@@ -742,7 +757,9 @@ function generateExpandedPool(level: MembershipLevel): { name: string; price: nu
 
       const rng = seededRandom(variantRound * 1000 + pool.length);
       const priceFactor = 0.85 + rng() * 0.30;
-      const variantPrice = clampPrice(Math.round(item.price * priceFactor), level);
+      const variantPrice = level === 'trial'
+        ? clampPrice(Math.round(item.price * priceFactor), level)
+        : generatePrice(level, variantRound * 1000 + pool.length);
 
       pool.push({
         name: variantName,
@@ -859,8 +876,8 @@ function buildWarehouseLevel(level: MembershipLevel): Record<number, DayData> {
     const productsB = generateProducts(d * 1000 + levels.indexOf(level) * 100 + 50, count, commission, level, startB, d, 'b');
 
     days[d] = {
-      a: seededShuffle(productsA, d * 137 + levels.indexOf(level) * 31),
-      b: seededShuffle(productsB, d * 251 + levels.indexOf(level) * 47),
+      a: applyTaskProfitCommission(seededShuffle(productsA, d * 137 + levels.indexOf(level) * 31), level),
+      b: applyTaskProfitCommission(seededShuffle(productsB, d * 251 + levels.indexOf(level) * 47), level),
     };
   }
 
@@ -1063,6 +1080,10 @@ export async function generateWarehouseForLevelWithEdits(level: MembershipLevel)
   const fullBase: WarehouseData = { trial: {} as any, normal: {} as any, silver: {} as any, gold: {} as any, platinum: {} as any, diamond: {} as any };
   fullBase[level] = base;
   const applied = applyEditsToWarehouse(fullBase, levelEdits);
+  for (const day of Object.values(applied[level])) {
+    day.a = applyTaskProfitCommission(day.a, level);
+    day.b = applyTaskProfitCommission(day.b, level);
+  }
   return applied[level];
 }
 

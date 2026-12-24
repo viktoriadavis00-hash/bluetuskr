@@ -53,8 +53,8 @@ const sections = [
   {
     title: 'V. Products',
     items: [
-      '5.1) Normal users will be paid 0.5% for each drive traffic. Silver users will be paid 0.75% for each drive traffic. Gold users will be paid 1.0% for each drive traffic.',
-      '5.2) Platinum users will be paid 1.25% for each drive traffic. Diamond users will be paid 1.5% for each drive traffic',
+      '5.1) Base profit without a Premium Combo per completed product set: Normal $4-$6 (30 products), Silver $10-$15 (35 products), and Gold $25-$30 (40 products).',
+      '5.2) Base profit without a Premium Combo per completed product set: Platinum $35-$40 (45 products) and Diamond $45-$50 (50 products). Premium Combo profit is added to the regular product profit.',
       "5.3) Each completed product will have funds and rewards returned to the user's account on the spot",
       "5.4) The system will randomly assign Products to the user's account according to the total amount on the user's account",
       "5.5) Once the Product has been assigned to the user's account, users will have the chance to get higher price products which depending on the system cannot be canceled or skipped.",

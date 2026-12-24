@@ -1,4 +1,4 @@
-import { getTaskSetProfitRangeError, type ProductSubmissionRecord } from '@/lib/submissionStore';
+import { calculatePremiumComboProfit, getTaskSetProfitRangeError, type ProductSubmissionRecord } from '@/lib/submissionStore';
 
 vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
 
@@ -17,12 +17,16 @@ const priorSubmissions = (profits: number[], isPremium = false): ProductSubmissi
   }));
 
 describe('task-set regular product profit validation', () => {
+  it('adds rounded commission from both premium combo products once', () => {
+    expect(calculatePremiumComboProfit(100, 50, 5)).toBe(7.5);
+  });
+
   it.each([
-    ['normal', 5, 8],
-    ['silver', 22, 35],
-    ['gold', 45, 75],
-    ['platinum', 85, 105],
-    ['diamond', 150, 200],
+    ['normal', 4, 6],
+    ['silver', 10, 15],
+    ['gold', 25, 30],
+    ['platinum', 35, 40],
+    ['diamond', 45, 50],
   ] as const)('uses the configured %s range inclusively', (membership, min, max) => {
     const validate = (profit: number) => getTaskSetProfitRangeError({
       previousSubmissions: [],

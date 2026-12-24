@@ -201,7 +201,7 @@ export default function ActivityCharts() {
                     <th className="text-left py-2 pr-4 font-semibold text-muted-foreground">Level</th>
                     <th className="text-center py-2 px-2 font-semibold">Deposit</th>
                     <th className="text-center py-2 px-2 font-semibold">Tasks/Day</th>
-                    <th className="text-center py-2 px-2 font-semibold">Commission</th>
+                    <th className="text-center py-2 px-2 font-semibold">Base profit/set</th>
                   </tr>
                 </thead>
                 <tbody>
