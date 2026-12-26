@@ -13,7 +13,14 @@ import { addSubmission, getTodaySubmissions, getGroupSubmissions, getPendingProd
 import { getUpgradeTarget } from '@/lib/upgradeStore';
 import { fetchProfile, holdFundsForTask, releaseOnHoldFundsToBalance, creditReferrerCloud, type ProfileData } from '@/lib/profileStore';
 import { supabase } from '@/integrations/supabase/client';
-import { fetchUserTaskAssignment, upsertTaskAssignment, type TaskAssignmentRecord } from '@/lib/taskAssignmentStore';
+import {
+  fetchUserTaskAssignment,
+  fetchUserPremiumTaskAssignments,
+  getPremiumTaskAssignmentForPosition,
+  upsertTaskAssignment,
+  type PremiumTaskAssignment,
+  type TaskAssignmentRecord,
+} from '@/lib/taskAssignmentStore';
 import { generateWarehouseForLevelWithEdits, invalidateWarehouseEditsCache } from '@/pages/admin/ProductWarehouse';
 import { deleteUserSubmissions } from '@/lib/submissionStore';
 import { fetchPlatformClosed, subscribePlatformClosed } from '@/lib/platformStateStore';
@@ -41,17 +48,35 @@ const brandColors: Record<string, string> = {
 
 // Get warehouse products for the user's assigned group - loads edits from DB
 async function getAssignedProductsFromAssignment(assignment: TaskAssignmentRecord | null, membership: MembershipLevel) {
-  if (!assignment?.group) return { products: [], group: '', premiumProduct: null };
+  if (!assignment?.group) return { products: [], group: '' };
   const match = assignment.group.match(/Day (\d+) ([AB])/i);
-  if (!match) return { products: [], group: '', premiumProduct: null };
+  if (!match) return { products: [], group: '' };
   const day = parseInt(match[1]);
   const group = match[2].toLowerCase() as 'a' | 'b';
   const warehouseDays = await generateWarehouseForLevelWithEdits(membership);
   const products = warehouseDays?.[day]?.[group];
   if (products && products.length > 0) {
-    return { products, group: assignment.group, premiumProduct: assignment.premiumProduct };
+    return {
+      products: products.filter(product =>
+        !('isPremium' in product && product.isPremium === true) &&
+        !('is_premium' in product && product.is_premium === true) &&
+        !('_isPremiumCombo' in product && product._isPremiumCombo === true),
+      ),
+      group: assignment.group,
+    };
   }
-  return { products: [], group: assignment.group, premiumProduct: null };
+  return { products: [], group: assignment.group };
+}
+
+function toPremiumSelection(assignment: PremiumTaskAssignment) {
+  return {
+    name: assignment.product.name,
+    image: assignment.product.image || '',
+    price: assignment.product.amount,
+    commission: assignment.product.commission,
+    _isPremiumCombo: true,
+    _premiumData: { ...assignment.product, position: assignment.position },
+  };
 }
 
 const levelConfig: Record<MembershipLevel, { count: number; commission: number }> = {
@@ -86,6 +111,7 @@ export default function TaskSubmission() {
 
   const [cloudProfile, setCloudProfile] = useState<ProfileData | null>(null);
   const [dbAssignment, setDbAssignment] = useState<TaskAssignmentRecord | null>(null);
+  const [premiumAssignments, setPremiumAssignments] = useState<PremiumTaskAssignment[]>([]);
   const [assignmentLoaded, setAssignmentLoaded] = useState(false);
   const currentMembership = (cloudProfile?.membership ?? user?.membership ?? 'normal') as MembershipLevel;
 
@@ -171,9 +197,21 @@ export default function TaskSubmission() {
     setAssignmentLoaded(true);
   }, [user]);
 
+  const loadPremiumAssignments = useCallback(async () => {
+    if (!user) return;
+    try {
+      setPremiumAssignments(await fetchUserPremiumTaskAssignments(user.id));
+    } catch (error) {
+      console.error('Unable to verify premium task assignments:', error);
+      setPremiumAssignments([]);
+      toast.error('Unable to verify your premium task assignments');
+    }
+  }, [user]);
+
   useEffect(() => {
     loadCloudProfile();
     loadAssignment();
+    loadPremiumAssignments();
     if (user) {
       loadSubmissions(user.id).then(() => setStorageVersion(v => v + 1));
     }
@@ -181,7 +219,7 @@ export default function TaskSubmission() {
     if (user) {
       generateWarehouseForLevelWithEdits(currentMembership).catch(() => {});
     }
-  }, [loadCloudProfile, loadAssignment, currentMembership]);
+  }, [loadCloudProfile, loadAssignment, loadPremiumAssignments, currentMembership]);
 
   // Realtime subscription for profile balance changes and task assignment changes
   useEffect(() => {
@@ -193,6 +231,9 @@ export default function TaskSubmission() {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments', filter: `user_id=eq.${user.id}` }, () => {
         loadAssignment();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'premium_task_assignments', filter: `user_id=eq.${user.id}` }, () => {
+        loadPremiumAssignments();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions', filter: `user_id=eq.${user.id}` }, async () => {
         // Admin cleared records or new submission added — refresh local cache and bump version
@@ -210,7 +251,7 @@ export default function TaskSubmission() {
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [user?.id, loadCloudProfile, loadAssignment, currentMembership]);
+  }, [user?.id, loadCloudProfile, loadAssignment, loadPremiumAssignments, currentMembership]);
 
   // Auto-assign: ONLY when admin has deleted the assignment (no assignment exists) and balance meets threshold.
   // When tasks reach the limit (e.g. 30/30), do NOT auto-reset — admin must clear records first.
@@ -240,7 +281,7 @@ export default function TaskSubmission() {
     const newGroup = pickGroup();
 
     const run = async () => {
-      await upsertTaskAssignment({
+      const saved = await upsertTaskAssignment({
         userId: user.id,
         userName: cloudProfile.name || user.name || '',
         membership,
@@ -250,12 +291,21 @@ export default function TaskSubmission() {
         isManual: false,
         premiumProduct: null,
       });
+      if (!saved) {
+        setAutoResetInProgress(false);
+        toast.error('Unable to assign a product group. Please try again or contact support.');
+        return;
+      }
       await loadAssignment();
       toast.success(`Tasks are ready! Group: ${newGroup}. You can start submitting.`, { duration: 5000 });
       setCurrentProductIndex(0);
       setAutoResetInProgress(false);
     };
-    run().catch(() => setAutoResetInProgress(false));
+    run().catch(error => {
+      console.error('Unable to create task assignment:', error);
+      toast.error('Unable to assign a product group. Please try again or contact support.');
+      setAutoResetInProgress(false);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, assignmentLoaded, cloudProfile?.balance, currentMembership, dbAssignment, storageVersion]);
 
@@ -270,46 +320,21 @@ export default function TaskSubmission() {
   // Get assigned products for this user from DB assignment (async due to DB edits)
   const [assignedProducts, setAssignedProducts] = useState<any[]>([]);
   const [assignedGroup, setAssignedGroup] = useState('');
-  const [premiumProduct, setPremiumProduct] = useState<any>(null);
 
-  // Serialize premium product data so React detects changes reliably (object reference comparison won't catch JSON field updates)
-  const premiumProductKey = dbAssignment?.premiumProduct ? JSON.stringify(dbAssignment.premiumProduct) : 'none';
   const assignmentGroup = dbAssignment?.group || '';
 
   useEffect(() => {
     if (!user || !dbAssignment) {
       setAssignedProducts([]);
       setAssignedGroup('');
-      setPremiumProduct(null);
       return;
     }
     getAssignedProductsFromAssignment(dbAssignment, currentMembership).then(result => {
-      let products = [...result.products];
-      const pp = result.premiumProduct;
-      // Inject premium combo at the assigned position, padding array if needed
-      if (pp && pp.position >= 1) {
-        const idx = pp.position - 1; // Convert 1-indexed to 0-indexed
-        // Pad the array if position exceeds current length
-        while (products.length <= idx) {
-          products.push({ name: 'Product', image: '', price: 0, commission: 0 } as any);
-        }
-        const original: any = products[idx] || {};
-        products[idx] = {
-          ...original,
-          name: pp.name,
-          image: pp.image || original.image || '',
-          price: pp.amount,
-          commission: pp.commission ?? original.commission,
-          _isPremiumCombo: true,
-          _premiumData: pp,
-        };
-      }
-      setAssignedProducts(products);
+      setAssignedProducts(result.products);
       setAssignedGroup(result.group);
-      setPremiumProduct(pp);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, currentMembership, assignmentGroup, premiumProductKey, storageVersion]);
+  }, [user?.id, currentMembership, assignmentGroup, storageVersion]);
 
   const [carouselProducts, setCarouselProducts] = useState<CarouselProduct[]>(() => user ? getCarouselProducts(currentMembership) : []);
 
@@ -379,12 +404,16 @@ export default function TaskSubmission() {
   ) {
     effectiveIndex++;
   }
-  const currentProduct = assignedProducts[effectiveIndex] || null;
+  const activePremiumAssignment = dbAssignment?.group
+    ? getPremiumTaskAssignmentForPosition(premiumAssignments, user.id, dbAssignment.group, submitted + 1)
+    : undefined;
+  const premiumProductForCurrentPosition = activePremiumAssignment ? toPremiumSelection(activePremiumAssignment) : null;
+  const currentProduct = premiumProductForCurrentPosition || assignedProducts[effectiveIndex] || null;
   const commissionRate = currentProduct?.commission ?? levelConfig[currentMembership].commission;
   const cost = currentProduct?.price ?? 0;
   const profit = +(cost * commissionRate / 100).toFixed(2);
 
-  // Check if current product is a premium combo (injected into the array at the assigned position)
+  // Premium products are only selected from a pending assignment at the next exact position.
   const isPremiumPosition = !!currentProduct?._isPremiumCombo;
   const premiumComboData = currentProduct?._premiumData;
   const premiumCommissionRate = isPremiumPosition ? (premiumComboData?.commission ?? commissionRate) : commissionRate;
@@ -400,9 +429,6 @@ export default function TaskSubmission() {
   const displayImage = isPremiumPosition ? (premiumComboData.image || currentProduct?.image || '') : (currentProduct?.image || '');
 
   const pendingProduct = getPendingProduct(user.id);
-
-  // Check if user has any real task assignment from DB
-  const hasAssignment = !!dbAssignment;
 
   const handleStart = async () => {
     // Prevent double-tap: only one Start action may run at a time, and never
@@ -427,14 +453,20 @@ export default function TaskSubmission() {
       return;
     }
 
-    if (submitted >= limit) {
+    await loadSubmissions(user.id);
+    const currentSubmitted = dbAssignment?.group ? getGroupSubmissions(user.id, dbAssignment.group).length : 0;
+    if (currentSubmitted >= limit) {
       toast.error('No task available, please contact customer support', { duration: 5000 });
+      return;
+    }
+    if (!dbAssignment?.group) {
+      toast.error('No product group is assigned to your account. Please contact customer support.');
       return;
     }
 
     // Mandatory event gate: if the admin set an event at this exact submission
     // position, the user must claim it on the Events & Rewards page first.
-    const nextPosition = submitted + 1;
+    const nextPosition = currentSubmitted + 1;
     const freshEvents = await fetchUserAssignments(user.id);
     setEventAssignments(freshEvents);
     const dueEvent = freshEvents.find(
@@ -445,42 +477,45 @@ export default function TaskSubmission() {
       return;
     }
 
-    if (!hasAssignment) {
-      // No assignment yet — the auto-assign effect will create one when balance qualifies.
-      toast.info('Preparing your tasks, please wait a moment...', { duration: 3000 });
-      return;
-    }
-
     // If assignment exists but products haven't loaded yet, fetch them now so user
     // doesn't have to tap Start again
     let productsForStart = assignedProducts;
     let groupForStart = assignedGroup;
     if (productsForStart.length === 0 && dbAssignment) {
       const result = await getAssignedProductsFromAssignment(dbAssignment, currentMembership);
-      let prods = [...result.products];
-      const pp = result.premiumProduct;
-      if (pp && pp.position >= 1) {
-        const idx = pp.position - 1;
-        while (prods.length <= idx) prods.push({ name: 'Product', image: '', price: 0, commission: 0 } as any);
-        const original: any = prods[idx] || {};
-        prods[idx] = { ...original, name: pp.name, image: pp.image || original.image || '', price: pp.amount, commission: pp.commission ?? original.commission, _isPremiumCombo: true, _premiumData: pp };
-      }
-      setAssignedProducts(prods);
+      setAssignedProducts(result.products);
       setAssignedGroup(result.group);
-      setPremiumProduct(pp);
-      productsForStart = prods;
+      productsForStart = result.products;
       groupForStart = result.group;
     }
 
     // Recompute the effective current product against the (possibly freshly loaded) array
-    const latestSubmitted = dbAssignment?.group ? getGroupSubmissions(user.id, dbAssignment.group).length : submitted;
+    const latestSubmitted = dbAssignment?.group ? getGroupSubmissions(user.id, dbAssignment.group).length : currentSubmitted;
     let effIdx = Math.min(currentProductIndex, latestSubmitted);
     while (effIdx < productsForStart.length && isAlreadySubmitted(productsForStart[effIdx])) effIdx++;
-    const curProd: any = productsForStart[effIdx] || null;
+    let freshPremiumAssignments: PremiumTaskAssignment[];
+    try {
+      freshPremiumAssignments = await fetchUserPremiumTaskAssignments(user.id);
+    } catch (error) {
+      console.error('Unable to verify premium task assignments before submission:', error);
+      setPremiumAssignments([]);
+      toast.error('Unable to verify your task assignment. Please try again.');
+      return;
+    }
+    setPremiumAssignments(freshPremiumAssignments);
+    const matchingPremiumAssignment = getPremiumTaskAssignmentForPosition(
+      freshPremiumAssignments,
+      user.id,
+      dbAssignment.group,
+      latestSubmitted + 1,
+    );
+    const curProd: any = matchingPremiumAssignment
+      ? toPremiumSelection(matchingPremiumAssignment)
+      : productsForStart[effIdx] || null;
 
     // Final dedup guard — never allow the same product to start twice in this group.
     // This catches stale state and double-taps that slipped past the React-level guards.
-    if (curProd && isAlreadySubmitted(curProd)) {
+    if (curProd && !curProd._isPremiumCombo && isAlreadySubmitted(curProd)) {
       toast.info('This product was already submitted in this group. Loading the next one…', { duration: 3000 });
       setCurrentProductIndex(effIdx + 1);
       return;
@@ -517,26 +552,8 @@ export default function TaskSubmission() {
       return;
     }
 
-    if (effIdx >= productsForStart.length || effIdx >= limit) {
-      // Ran out of products in current group BEFORE reaching the tier limit — auto-pick a new group
-      // of the same level so the user can keep submitting. Do NOT show "no task available" here.
-      const dayCount = currentMembership === 'trial' ? 1 : 5;
-      const allGroups = Array.from({ length: dayCount * 2 }, (_, i) => `Day ${Math.floor(i / 2) + 1} ${i % 2 === 0 ? 'A' : 'B'}`);
-      const otherGroups = allGroups.filter(g => g !== dbAssignment?.group);
-      const newGroup = otherGroups[Math.floor(Math.random() * otherGroups.length)] || allGroups[0];
-      await upsertTaskAssignment({
-        userId: user.id,
-        userName: cloudProfile?.name || user.name || '',
-        membership: currentMembership,
-        maxSubmissions: limit,
-        premiumTasks: dbAssignment?.premiumTasks ?? 0,
-        group: newGroup,
-        isManual: false,
-        premiumProduct: null,
-      });
-      await loadAssignment();
-      setCurrentProductIndex(0);
-      toast.success('Preparing no task', { duration: 4000 });
+    if (!curProd || (!curProd._isPremiumCombo && effIdx >= productsForStart.length)) {
+      toast.error('No more products are available in your assigned group. Please contact customer support.');
       return;
     }
 
@@ -634,7 +651,7 @@ export default function TaskSubmission() {
   };
 
   const creditAndRecord = async (name: string, image: string, pCost: number, pComm: number, pProfit: number, pGroup: string, premium: boolean, returnHeld: boolean) => {
-    await addSubmission({
+    const saved = await addSubmission({
       id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
       userId: user.id,
       productName: name,
@@ -648,6 +665,11 @@ export default function TaskSubmission() {
       group: pGroup,
       isPremium: premium,
     });
+    if (!saved) {
+      toast.error('Submission could not be saved. Your product is still available; please try again.');
+      return false;
+    }
+    setPremiumAssignments(await fetchUserPremiumTaskAssignments(user.id));
 
     // Return held amount + profit to balance via cloud
     if (returnHeld) {
@@ -660,6 +682,7 @@ export default function TaskSubmission() {
     if (profile?.referred_by && profile.referral_commission_enabled) {
       await creditReferrerCloud(profile.referred_by, pProfit);
     }
+    return true;
   };
 
   const handleSubmitProduct = async () => {
@@ -693,7 +716,7 @@ export default function TaskSubmission() {
         return;
       }
 
-      await creditAndRecord(pendingProduct.productName, pendingProduct.productImage, pendingProduct.cost, pendingProduct.commission, pendingProduct.profit, pendingProduct.group, pendingProduct.isPremium, true);
+      if (!await creditAndRecord(pendingProduct.productName, pendingProduct.productImage, pendingProduct.cost, pendingProduct.commission, pendingProduct.profit, pendingProduct.group, pendingProduct.isPremium, true)) return;
       clearPendingProduct(user.id);
 
       if (isLastSubmission) {
@@ -727,7 +750,7 @@ export default function TaskSubmission() {
         return;
       }
 
-      await creditAndRecord(lockedProduct.name, lockedProduct.image, totalCost, lockedProduct.commission, currentProfit, lockedProduct.group, lockedProduct.isPremium, true);
+      if (!await creditAndRecord(lockedProduct.name, lockedProduct.image, totalCost, lockedProduct.commission, currentProfit, lockedProduct.group, lockedProduct.isPremium, true)) return;
 
       if (isLastSubmission) {
         toast.success(`All products submitted! Total earnings: $${finalTotalProfit.toFixed(2)}${comboProfit > 0 ? ` (includes $${comboProfit.toFixed(2)} combo premium)` : ''}`, { duration: 6000 });

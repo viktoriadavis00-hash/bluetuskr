@@ -242,6 +242,42 @@ export type Database = {
         }
         Relationships: []
       }
+      premium_task_assignments: {
+        Row: {
+          assigned_group: string
+          created_at: string
+          id: string
+          position: number
+          product: Json
+          status: "pending" | "used" | "cancelled"
+          used: boolean
+          used_at: string | null
+          user_id: string
+        }
+        Insert: {
+          assigned_group: string
+          created_at?: string
+          id?: string
+          position: number
+          product: Json
+          status?: "pending" | "used" | "cancelled"
+          used?: boolean
+          used_at?: string | null
+          user_id: string
+        }
+        Update: {
+          assigned_group?: string
+          created_at?: string
+          id?: string
+          position?: number
+          product?: Json
+          status?: "pending" | "used" | "cancelled"
+          used?: boolean
+          used_at?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           avatar_url: string | null

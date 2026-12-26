@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import type { Database, Json } from '@/integrations/supabase/types';
 import type { MembershipLevel } from '@/types/membership';
 
 export interface TaskAssignmentRecord {
@@ -23,6 +24,58 @@ export interface TaskAssignmentRecord {
   } | null;
 }
 
+export interface PremiumTaskProduct {
+  [key: string]: Json | undefined;
+  name: string;
+  name2?: string;
+  image?: string;
+  image2?: string;
+  price1?: number;
+  price2?: number;
+  amount: number;
+  commission: number;
+}
+
+export interface PremiumTaskAssignment {
+  id: string;
+  userId: string;
+  group: string;
+  position: number;
+  product: PremiumTaskProduct;
+  status: 'pending' | 'used' | 'cancelled';
+  used: boolean;
+  createdAt: string;
+}
+
+export interface NewPremiumTaskAssignment {
+  userId: string;
+  group: string;
+  position: number;
+  product: PremiumTaskProduct;
+}
+
+function isPremiumTaskProduct(value: Json): value is PremiumTaskProduct {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return typeof value.name === 'string' &&
+    typeof value.amount === 'number' &&
+    typeof value.commission === 'number';
+}
+
+export function getPremiumTaskAssignmentForPosition(
+  assignments: PremiumTaskAssignment[],
+  userId: string,
+  group: string,
+  position: number,
+): PremiumTaskAssignment | undefined {
+  return assignments.find(assignment =>
+    assignment.userId === userId &&
+    assignment.group === group &&
+    assignment.position === position &&
+    assignment.status === 'pending' &&
+    !assignment.used,
+  );
+}
+
 function mapRow(row: any): TaskAssignmentRecord {
   return {
     id: row.id,
@@ -34,6 +87,22 @@ function mapRow(row: any): TaskAssignmentRecord {
     group: row.assigned_group,
     isManual: row.is_manual ?? false,
     premiumProduct: row.premium_product || null,
+  };
+}
+
+function mapPremiumRow(row: Database['public']['Tables']['premium_task_assignments']['Row']): PremiumTaskAssignment {
+  if (!isPremiumTaskProduct(row.product)) {
+    throw new Error(`Premium task assignment ${row.id} has invalid product data`);
+  }
+  return {
+    id: row.id,
+    userId: row.user_id,
+    group: row.assigned_group,
+    position: Number(row.position),
+    product: row.product,
+    status: row.status,
+    used: row.used,
+    createdAt: row.created_at,
   };
 }
 
@@ -64,6 +133,78 @@ export async function fetchUserTaskAssignment(userId: string): Promise<TaskAssig
     .maybeSingle();
   if (error) { console.error('Error fetching user task assignment:', error); return null; }
   return data ? mapRow(data) : null;
+}
+
+export async function fetchAllPremiumTaskAssignments(): Promise<PremiumTaskAssignment[]> {
+  const { data, error } = await supabase
+    .from('premium_task_assignments')
+    .select('id,user_id,assigned_group,position,product,status,used,created_at')
+    .order('created_at', { ascending: false });
+  if (error) {
+    console.error('Error fetching premium task assignments:', error);
+    throw error;
+  }
+  return (data || []).map(mapPremiumRow);
+}
+
+export async function fetchUserPremiumTaskAssignments(userId: string): Promise<PremiumTaskAssignment[]> {
+  const { data, error } = await supabase
+    .from('premium_task_assignments')
+    .select('id,user_id,assigned_group,position,product,status,used,created_at')
+    .eq('user_id', userId)
+    .eq('status', 'pending')
+    .eq('used', false)
+    .order('position', { ascending: true });
+  if (error) {
+    console.error('Error fetching user premium task assignments:', error);
+    throw error;
+  }
+  return (data || []).map(mapPremiumRow);
+}
+
+export async function createPremiumTaskAssignments(assignments: NewPremiumTaskAssignment[]): Promise<boolean> {
+  if (assignments.length === 0) return true;
+  const { error } = await supabase
+    .from('premium_task_assignments')
+    .insert(assignments.map(assignment => ({
+      user_id: assignment.userId,
+      assigned_group: assignment.group,
+      position: assignment.position,
+      product: assignment.product,
+      status: 'pending',
+      used: false,
+    })));
+  if (error) {
+    console.error('Error creating premium task assignments:', error);
+    return false;
+  }
+  return true;
+}
+
+export async function cancelPendingPremiumTaskAssignments(userId: string): Promise<boolean> {
+  const { error } = await supabase
+    .from('premium_task_assignments')
+    .update({ status: 'cancelled' })
+    .eq('user_id', userId)
+    .eq('status', 'pending')
+    .eq('used', false);
+  if (error) {
+    console.error('Error cancelling premium task assignments:', error);
+    return false;
+  }
+  return true;
+}
+
+export async function deletePremiumTaskAssignments(userId: string): Promise<boolean> {
+  const { error } = await supabase
+    .from('premium_task_assignments')
+    .delete()
+    .eq('user_id', userId);
+  if (error) {
+    console.error('Error deleting premium task assignments:', error);
+    return false;
+  }
+  return true;
 }
 
 export async function upsertTaskAssignment(assignment: Omit<TaskAssignmentRecord, 'id'>): Promise<TaskAssignmentRecord | null> {

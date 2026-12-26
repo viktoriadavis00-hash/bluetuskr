@@ -16,7 +16,17 @@ import { ArrowLeft, Plus, Trash2, XCircle, FileX, User, ArrowUpCircle, Search, S
 import { assignEvent, unassignEvent, setWithdrawEnabled, fetchEventConfigs, fetchUserAssignments, type EventType, type EventAssignment, type EventConfig, type MagicTier } from '@/lib/rewardsStore';
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllProfiles, adminUpdateProfile } from '@/lib/profileStore';
-import { fetchAllTaskAssignments, upsertMultipleAssignments, deleteTaskAssignment, updateTaskAssignment, type TaskAssignmentRecord } from '@/lib/taskAssignmentStore';
+import {
+  fetchAllPremiumTaskAssignments,
+  fetchAllTaskAssignments,
+  upsertMultipleAssignments,
+  createPremiumTaskAssignments,
+  cancelPendingPremiumTaskAssignments,
+  deletePremiumTaskAssignments,
+  deleteTaskAssignment,
+  type PremiumTaskAssignment,
+  type TaskAssignmentRecord,
+} from '@/lib/taskAssignmentStore';
 
 interface AssignedUser {
   userId: string;
@@ -29,7 +39,7 @@ interface AssignedUser {
   group: string;
   isManual: boolean;
   isTraining: boolean;
-  premiumProduct?: { name: string; position: number; amount: number; commission: number } | null;
+  premiumAssignments: PremiumTaskAssignment[];
 }
 
 // allUsers is fetched inside the component for fresh data
@@ -149,17 +159,22 @@ export default function TaskAssignment() {
   }, []);
 
   const loadAssignments = useCallback(async (fundsMap?: Record<string, { balance: number; onHold: number }>, users?: any[]) => {
-    const dbAssignments = await fetchAllTaskAssignments();
+    const [dbAssignments, premiumAssignments] = await Promise.all([
+      fetchAllTaskAssignments(),
+      fetchAllPremiumTaskAssignments(),
+    ]);
     if (dbAssignments.length === 0 && assignedUsers.length > 0) return;
     const mapped: AssignedUser[] = dbAssignments.map(a => {
       const userInfo = users?.find((u: any) => u.id === a.userId);
       const currentMembership = ((userInfo?.membership as MembershipLevel) ?? a.membership) as MembershipLevel;
+      const userPremiumAssignments = premiumAssignments.filter(p => p.userId === a.userId);
       return {
         userId: a.userId, userName: a.userName, membership: currentMembership,
         balance: fundsMap?.[a.userId]?.balance ?? 0, totalSubmitted: 0,
-        maxSubmissions: MEMBERSHIP_LIMITS[currentMembership], premiumTasks: a.premiumTasks,
+        maxSubmissions: MEMBERSHIP_LIMITS[currentMembership],
+        premiumTasks: userPremiumAssignments.filter(p => p.status === 'pending' && !p.used).length,
         group: a.group, isManual: a.isManual, isTraining: userInfo?.isTraining ?? false,
-        premiumProduct: a.premiumProduct,
+        premiumAssignments: userPremiumAssignments,
       };
     });
     setAssignedUsers(mapped);
@@ -172,6 +187,9 @@ export default function TaskAssignment() {
     try {
       const result = await loadProfiles();
       await loadAssignments(result?.fundsMap, result?.users);
+    } catch (error) {
+      console.error('Unable to load task assignment data:', error);
+      toast.error('Unable to load task assignments. Please refresh and try again.');
     } finally {
       isLoadingRef.current = false;
     }
@@ -224,6 +242,7 @@ export default function TaskAssignment() {
         } : u));
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'task_assignments' }, () => debouncedReload('assignments'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'premium_task_assignments' }, () => debouncedReload('assignments'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, async (payload: any) => {
         const changedUserId = payload?.new?.user_id || payload?.old?.user_id;
         if (changedUserId) {
@@ -270,7 +289,7 @@ export default function TaskAssignment() {
       premiumTasks: u.premiumTasks,
       group: u.group,
       isManual: u.isManual,
-      premiumProduct: u.premiumProduct || null,
+      premiumProduct: null,
     }));
     const success = await upsertMultipleAssignments(records);
     if (!success) {
@@ -329,11 +348,38 @@ export default function TaskAssignment() {
     const premiumProduct = premiumEnabled && premiumProductId && selectedPremium
       ? {
           name: selectedPremium.name,
-          position: parseInt(premiumPosition) || 1,
+          name2: selectedPremium.name2 || 'Product 2',
+          image: selectedPremium.image,
+          image2: selectedPremium.image2 || selectedPremium.image,
+          price1: parseFloat(premiumPrice1) || selectedPremium.price,
+          price2: parseFloat(premiumPrice2) || selectedPremium.price2 || 0,
           amount: (parseFloat(premiumPrice1) || selectedPremium.price) + (parseFloat(premiumPrice2) || selectedPremium.price2 || 0),
           commission: parseFloat(premiumCommission) || selectedPremium.commission,
+          position: parseInt(premiumPosition, 10),
         }
       : undefined;
+    if (premiumEnabled && !premiumProduct) {
+      toast.error('Select a premium product before assigning it.');
+      return;
+    }
+    if (premiumProduct && (
+      premiumProduct.position < 1 ||
+      premiumProduct.position > MEMBERSHIP_LIMITS[selectedLevel!]
+    )) {
+      toast.error(`Premium position must be between 1 and ${MEMBERSHIP_LIMITS[selectedLevel!]}.`);
+      return;
+    }
+    if (premiumProduct && selectedUsersData.some(u => {
+      const existing = assignedUsers.find(a => a.userId === u.id);
+      const submittedCount = getLiveSubmitted(u.id);
+      return premiumProduct.position <= submittedCount ||
+        !!existing?.premiumAssignments.some(p =>
+          p.status === 'pending' && !p.used && p.position === premiumProduct.position,
+        );
+    })) {
+      toast.error('Choose an unused premium position after each selected user’s current submissions.');
+      return;
+    }
 
     const newAssignments: AssignedUser[] = selectedUsersData.map(u => ({
       userId: u.id,
@@ -342,16 +388,30 @@ export default function TaskAssignment() {
       balance: getLiveBalance(u.id),
       totalSubmitted: 0,
       maxSubmissions: MEMBERSHIP_LIMITS[u.membership],
-      premiumTasks: premiumProduct ? 1 : 0,
+      premiumTasks: assignedUsers.find(a => a.userId === u.id)?.premiumTasks ?? 0,
       group: selectedGroup,
       isManual: true,
       isTraining: u.isTraining ?? false,
-      premiumProduct,
+      premiumAssignments: assignedUsers.find(a => a.userId === u.id)?.premiumAssignments ?? [],
     }));
 
     const updated = [...assignedUsers.filter(a => !selectedUserIds.includes(a.userId)), ...newAssignments];
     if (!await saveAssignmentsToDb(updated)) return;
+    if (premiumProduct) {
+      const savedPremiumAssignments = await createPremiumTaskAssignments(selectedUsersData.map(u => ({
+        userId: u.id,
+        group: selectedGroup,
+        position: premiumProduct.position,
+        product: premiumProduct,
+      })));
+      if (!savedPremiumAssignments) {
+        toast.error('The task group was assigned, but the premium product assignment could not be saved.');
+        await loadCloudData();
+        return;
+      }
+    }
     setWizardOpen(false);
+    await loadCloudData();
     toast.success(`Assigned ${selectedUserIds.length} user(s) to ${selectedGroup}`);
   };
 
@@ -359,6 +419,11 @@ export default function TaskAssignment() {
     if (!confirm('⚠️ DELETE USER ACTIVITY: This will permanently remove the task assignment, all submission records, combo/premium assignment, pending products, and reset the user balance and earnings to $0. This action is IRREVERSIBLE. Continue?')) return;
     if (!await deleteTaskAssignment(userId)) {
       toast.error('Failed to delete the task assignment.');
+      await loadCloudData();
+      return;
+    }
+    if (!await deletePremiumTaskAssignments(userId)) {
+      toast.error('The task assignment was deleted, but premium assignments could not be removed.');
       await loadCloudData();
       return;
     }
@@ -414,8 +479,8 @@ export default function TaskAssignment() {
       toast.error('Records were deleted, but the user balance could not be updated.');
       return;
     }
-    if (!await updateTaskAssignment(userId, { premiumTasks: 0, premiumProduct: null })) {
-      toast.error('Records were cleared, but the premium task could not be removed.');
+    if (!await cancelPendingPremiumTaskAssignments(userId)) {
+      toast.error('Records were cleared, but pending premium assignments could not be cancelled.');
       await loadCloudData();
       return;
     }
@@ -423,7 +488,12 @@ export default function TaskAssignment() {
     clearHoldAmount(userId);
     clearNegativeFlag(userId);
     // Reset combo/premium counting in task assignment
-    setAssignedUsers(prev => prev.map(a => a.userId === userId ? { ...a, totalSubmitted: 0, premiumTasks: 0, premiumProduct: null } : a));
+    setAssignedUsers(prev => prev.map(a => a.userId === userId ? {
+      ...a,
+      totalSubmitted: 0,
+      premiumTasks: 0,
+      premiumAssignments: a.premiumAssignments.map(p => p.status === 'pending' ? { ...p, status: 'cancelled' } : p),
+    } : a));
     setCloudFunds(prev => ({ ...prev, [userId]: { balance: prev[userId]?.balance ?? 0, onHold: 0 } }));
     setStorageVersion(v => v + 1);
     toast.success('Records cleared. Submissions reset to 0 and combo removed.');
@@ -577,6 +647,14 @@ export default function TaskAssignment() {
                     <p className="text-lg font-bold text-amber-700 dark:text-amber-300">{user.premiumTasks}</p>
                   </div>
                 </div>
+                {user.premiumAssignments.some(p => p.status === 'pending' && !p.used) && (
+                  <p className="text-xs text-muted-foreground">
+                    Pending premium positions: {user.premiumAssignments
+                      .filter(p => p.status === 'pending' && !p.used)
+                      .map(p => `#${p.position}`)
+                      .join(', ')}
+                  </p>
+                )}
 
                 {/* Upgrade target */}
                 {target && (
@@ -801,7 +879,7 @@ export default function TaskAssignment() {
                             <div className="grid grid-cols-2 gap-3">
                               <div className="space-y-1">
                                 <Label className="text-xs font-medium">Position</Label>
-                                <Input type="number" min="1" max="55" value={premiumPosition} onChange={e => setPremiumPosition(e.target.value)} className="h-8 text-sm" />
+                                <Input type="number" min="1" max={selectedLevel ? MEMBERSHIP_LIMITS[selectedLevel] : 55} value={premiumPosition} onChange={e => setPremiumPosition(e.target.value)} className="h-8 text-sm" />
                               </div>
                               <div className="space-y-1">
                                 <Label className="text-xs font-medium">Commission (%)</Label>
@@ -904,7 +982,7 @@ export default function TaskAssignment() {
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
                             <Label className="text-xs font-medium">Position</Label>
-                            <Input type="number" min="1" value={addPremiumPosition} onChange={e => setAddPremiumPosition(e.target.value)} placeholder="e.g. next" className="h-8 text-sm" />
+                            <Input type="number" min="1" max={targetUser ? MEMBERSHIP_LIMITS[targetUser.membership] : undefined} value={addPremiumPosition} onChange={e => setAddPremiumPosition(e.target.value)} placeholder="Exact submission number" className="h-8 text-sm" />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-xs font-medium">Commission (%)</Label>
@@ -935,6 +1013,24 @@ export default function TaskAssignment() {
                 toast.error('Please set the position before adding the premium task');
                 return;
               }
+              if (!targetUser.group) {
+                toast.error('Assign a product group to this user before adding a premium task.');
+                return;
+              }
+              if (positionNum > MEMBERSHIP_LIMITS[targetUser.membership]) {
+                toast.error(`Position must not exceed ${MEMBERSHIP_LIMITS[targetUser.membership]} submissions.`);
+                return;
+              }
+              if (positionNum <= getLiveSubmitted(targetUser.userId)) {
+                toast.error('Choose a premium position after the user’s current submissions.');
+                return;
+              }
+              if (targetUser.premiumAssignments.some(p =>
+                p.status === 'pending' && !p.used && p.position === positionNum,
+              )) {
+                toast.error('A pending premium task already uses this submission position.');
+                return;
+              }
               const p1 = parseFloat(addPremiumPrice1) || selectedP.price;
               const p2 = parseFloat(addPremiumPrice2) || selectedP.price2 || 0;
               const combined = p1 + p2;
@@ -943,26 +1039,27 @@ export default function TaskAssignment() {
                 toast.error(`User balance ($${userBalance.toFixed(2)}) exceeds combined amount ($${combined.toFixed(2)}). Please increase the combined amount.`);
                 return;
               }
-              const updated = assignedUsers.map(a => {
-                if (a.userId !== addPremiumUserId) return a;
-                return {
-                  ...a,
-                  premiumTasks: a.premiumTasks + 1,
-                  premiumProduct: {
-                    name: selectedP.name,
-                    name2: selectedP.name2 || 'Product 2',
-                    image: selectedP.image,
-                    image2: selectedP.image2 || selectedP.image,
-                    price1: p1,
-                    price2: p2,
-                    position: positionNum,
-                    amount: combined,
-                    commission: parseFloat(addPremiumCommission) || selectedP.commission,
-                  },
-                };
-              });
-              await saveAssignmentsToDb(updated);
+              const saved = await createPremiumTaskAssignments([{
+                userId: targetUser.userId,
+                group: targetUser.group,
+                position: positionNum,
+                product: {
+                  name: selectedP.name,
+                  name2: selectedP.name2 || 'Product 2',
+                  image: selectedP.image,
+                  image2: selectedP.image2 || selectedP.image,
+                  price1: p1,
+                  price2: p2,
+                  amount: combined,
+                  commission: parseFloat(addPremiumCommission) || selectedP.commission,
+                },
+              }]);
+              if (!saved) {
+                toast.error('Premium task could not be assigned. Please retry.');
+                return;
+              }
               setAddPremiumOpen(false);
+              await loadCloudData();
               toast.success('Premium task added successfully');
             }}>
               Add Premium

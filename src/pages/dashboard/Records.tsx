@@ -82,7 +82,7 @@ export default function Records() {
       return;
     }
 
-    await addSubmission({
+    const saved = await addSubmission({
       id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
       userId: user.id,
       productName: pendingProduct.productName,
@@ -96,6 +96,10 @@ export default function Records() {
       group: pendingProduct.group,
       isPremium: pendingProduct.isPremium,
     });
+    if (!saved) {
+      toast.error('Pending product could not be submitted. Your pending task and held funds were left unchanged.');
+      return;
+    }
 
     // If negative was cleared, on-hold was already returned to balance — only add profit
     if (negativeCleared) {
