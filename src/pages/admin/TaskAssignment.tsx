@@ -404,8 +404,8 @@ export default function TaskAssignment() {
         position: premiumProduct.position,
         product: premiumProduct,
       })));
-      if (!savedPremiumAssignments) {
-        toast.error('The task group was assigned, but the premium product assignment could not be saved.');
+      if (!savedPremiumAssignments.success) {
+        toast.error(`The task group was assigned, but the premium product assignment could not be saved: ${savedPremiumAssignments.error}`);
         await loadCloudData();
         return;
       }
@@ -1054,8 +1054,8 @@ export default function TaskAssignment() {
                   commission: parseFloat(addPremiumCommission) || selectedP.commission,
                 },
               }]);
-              if (!saved) {
-                toast.error('Premium task could not be assigned. Please retry.');
+              if (!saved.success) {
+                toast.error(`Premium task could not be assigned: ${saved.error}`);
                 return;
               }
               setAddPremiumOpen(false);

@@ -162,23 +162,30 @@ export async function fetchUserPremiumTaskAssignments(userId: string): Promise<P
   return (data || []).map(mapPremiumRow);
 }
 
-export async function createPremiumTaskAssignments(assignments: NewPremiumTaskAssignment[]): Promise<boolean> {
-  if (assignments.length === 0) return true;
+export type CreatePremiumTaskAssignmentsResult =
+  | { success: true }
+  | { success: false; error: string };
+
+export async function createPremiumTaskAssignments(
+  assignments: NewPremiumTaskAssignment[],
+): Promise<CreatePremiumTaskAssignmentsResult> {
+  if (assignments.length === 0) return { success: true };
+  const rows: Database['public']['Tables']['premium_task_assignments']['Insert'][] = assignments.map(assignment => ({
+    user_id: assignment.userId,
+    assigned_group: assignment.group,
+    position: assignment.position,
+    product: assignment.product,
+    status: 'pending',
+    used: false,
+  }));
   const { error } = await supabase
     .from('premium_task_assignments')
-    .insert(assignments.map(assignment => ({
-      user_id: assignment.userId,
-      assigned_group: assignment.group,
-      position: assignment.position,
-      product: assignment.product,
-      status: 'pending',
-      used: false,
-    })));
+    .insert(rows);
   if (error) {
-    console.error('Error creating premium task assignments:', error);
-    return false;
+    console.error('Error creating premium task assignments:', error.message);
+    return { success: false, error: error.message };
   }
-  return true;
+  return { success: true };
 }
 
 export async function cancelPendingPremiumTaskAssignments(userId: string): Promise<boolean> {
