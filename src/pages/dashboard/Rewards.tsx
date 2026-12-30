@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import {
   fetchEventConfigs, fetchUserAssignments, fetchUserClaims, recordClaim,
-  consumeSpinOutcomeOverride, resolveSpinOutcome, getSpinAngleForPosition,
+  consumeSpinOutcomeAssignment, resolveSpinOutcome, getSpinAngleForPosition,
   readPlayedKeys, markAssignmentPlayed,
   type EventConfig, type EventAssignment, type EventClaim, type SpinConfig, type SpinSegment, type MagicBoxConfig, type CheckinConfig,
 } from '@/lib/rewardsStore';
@@ -75,7 +75,9 @@ export default function Rewards() {
   };
 
   const cfgFor = (t: EventConfig['event_type']) => configs.find(c => c.event_type === t);
-  const rawAssignedFor = (t: EventConfig['event_type']) => assignments.find(a => a.event_type === t);
+  const rawAssignedFor = (t: EventConfig['event_type']) => assignments.find(a =>
+    a.event_type === t && (t !== 'spin' || !a.consumed),
+  );
   /** True once the current assignment has been played — the card stays visible
    *  (only an admin deleting the assignment removes it) but controls are dead. */
   const playedFor = (t: EventConfig['event_type']) => {
@@ -115,18 +117,23 @@ export default function Rewards() {
   const spinCfg = cfgFor('spin');
   const spinConf = (spinCfg?.config || { segments: [] }) as SpinConfig;
   const segments = spinConf.segments || [];
+  const pendingSpinAssignment = rawAssignedFor('spin');
+  const spinSubmissionPosition = pendingSpinAssignment?.submission_position ?? pendingSpinAssignment?.position;
+  const spinPositionLocked = spinSubmissionPosition !== null
+    && spinSubmissionPosition !== undefined
+    && Number(spinSubmissionPosition) > 0;
   // stays visible while the current spin animation plays, then locks for good
-  const spinAssigned = !!rawAssignedFor('spin') || spinning;
+  const spinAssigned = !!pendingSpinAssignment || spinning;
   const spinPlayed = playedFor('spin');
   const spinEnabled = !!spinCfg?.enabled;
 
   const handleSpin = async () => {
     const spinAssignment = assignedFor('spin');
-    if (!user || !spinAssignment || spinning || segments.length === 0) return;
+    if (!user || !spinAssignment || spinPositionLocked || spinning || segments.length === 0) return;
     setSpinning(true);
     let outcome;
     try {
-      const override = await consumeSpinOutcomeOverride();
+      const override = await consumeSpinOutcomeAssignment();
       outcome = resolveSpinOutcome(segments, override);
     } catch (error) {
       console.error('Unable to start Spin & Win:', error);
@@ -335,13 +342,21 @@ export default function Rewards() {
             <h2 className="font-display font-bold">Spin & Win</h2>
             <p className="text-xs text-muted-foreground">Spin the wheel for a chance to win</p>
           </div>
-          <LockBadge open={spinEnabled && spinAssigned && !spinPlayed && segments.length > 0} />
+          <LockBadge open={spinEnabled && spinAssigned && !spinPositionLocked && !spinPlayed && segments.length > 0} />
         </div>
         {spinEnabled && spinAssigned && segments.length > 0 && (
             <div className="space-y-4">
               <SpinWheel segments={spinDisplaySegments || segments} angle={spinAngle} spinning={spinning} />
-              <Button className="w-full" onClick={handleSpin} disabled={spinning || spinPlayed}>
-                {spinning ? 'Spinning…' : spinPlayed ? 'Already spun' : 'Spin'}
+              {spinPositionLocked && (
+                <p className="text-center text-xs text-muted-foreground">
+                  This spin unlocks automatically at task #{spinSubmissionPosition}.
+                </p>
+              )}
+              <Button className="w-full" onClick={handleSpin} disabled={spinning || spinPlayed || spinPositionLocked}>
+                {spinning ? 'Spinning…'
+                  : spinPlayed ? 'Already spun'
+                  : spinPositionLocked ? `Available at task #${spinSubmissionPosition}`
+                  : 'Spin'}
               </Button>
             </div>
           )}

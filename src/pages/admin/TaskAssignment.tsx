@@ -103,7 +103,7 @@ export default function TaskAssignment() {
   // Event dialog (Spin & Win / Magic Box / Check-in at a submission position)
   const [eventOpen, setEventOpen] = useState(false);
   const [eventUserId, setEventUserId] = useState('');
-  const [eventType, setEventType] = useState<EventType>('spin');
+  const [eventType, setEventType] = useState<EventType>('magic_box');
   const [eventPosition, setEventPosition] = useState('');
   const [eventOutcome, setEventOutcome] = useState('');
   const [eventTax, setEventTax] = useState('');
@@ -1139,11 +1139,13 @@ export default function TaskAssignment() {
                   <Select value={eventType} onValueChange={(v) => { setEventType(v as EventType); setEventOutcome(''); }}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="spin">Spin &amp; Win</SelectItem>
                       <SelectItem value="magic_box">Magic Box</SelectItem>
                       <SelectItem value="checkin">Check-in Bonus</SelectItem>
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Assign Spin &amp; Win and configure its target outcome in Events &amp; Rewards.
+                  </p>
                   {cfg && !cfg.enabled && (
                     <p className="text-xs text-amber-600">This event is disabled — enable it in Events &amp; Rewards.</p>
                   )}

@@ -24,7 +24,11 @@ import {
 import { generateWarehouseForLevelWithEdits, invalidateWarehouseEditsCache } from '@/pages/admin/ProductWarehouse';
 import { deleteUserSubmissions } from '@/lib/submissionStore';
 import { fetchPlatformClosed, subscribePlatformClosed } from '@/lib/platformStateStore';
-import { fetchUserAssignments, fetchEventConfigs, isAssignmentPlayed, type EventAssignment, type EventConfig } from '@/lib/rewardsStore';
+import {
+  fetchUserAssignments, fetchEventConfigs, isAssignmentPlayed, markAssignmentPlayed,
+  type EventAssignment, type EventConfig,
+} from '@/lib/rewardsStore';
+import EventPlayDialog from '@/components/events/EventPlayDialog';
 
 const AUTO_RESET_BALANCE: Record<MembershipLevel, number> = {
   trial: 25,
@@ -156,33 +160,6 @@ export default function TaskSubmission() {
     const unsub = subscribePlatformClosed(setPlatformClosed);
     return unsub;
   }, []);
-
-  // While the mandatory event gate is open, watch for the assignment being cleared
-  // (i.e. the user claimed the reward) and unlock the submission immediately.
-  useEffect(() => {
-    if (!activeEvent || !user) return;
-    let cancelled = false;
-    const check = async () => {
-      const fresh = await fetchUserAssignments(user.id);
-      if (cancelled) return;
-      setEventAssignments(fresh);
-      const still = fresh.find(e => e.id === activeEvent.id);
-      if (!still || isAssignmentPlayed(user.id, activeEvent.event_type, activeEvent.id)) {
-        setActiveEvent(null);
-        try { const p = await fetchProfile(user.id); if (p) setCloudProfile(p); } catch (e) { console.error(e); }
-        toast.success('Reward claimed — you can now continue your submission.');
-      }
-    };
-    const interval = setInterval(check, 3000);
-    window.addEventListener('focus', check);
-    document.addEventListener('visibilitychange', check);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-      window.removeEventListener('focus', check);
-      document.removeEventListener('visibilitychange', check);
-    };
-  }, [activeEvent?.id, user?.id]);
 
   const loadCloudProfile = useCallback(async () => {
     if (!user) return;
@@ -470,9 +447,20 @@ export default function TaskSubmission() {
     const freshEvents = await fetchUserAssignments(user.id);
     setEventAssignments(freshEvents);
     const dueEvent = freshEvents.find(
-      e => Number(e.position) === nextPosition && !isAssignmentPlayed(user.id, e.event_type, e.id),
+      e => !e.consumed &&
+        Number(e.submission_position ?? e.position) === nextPosition &&
+        !isAssignmentPlayed(user.id, e.event_type, e.id),
     );
     if (dueEvent) {
+      let configs = eventConfigs;
+      if (!configs.some(config => config.event_type === dueEvent.event_type)) {
+        configs = await fetchEventConfigs();
+        setEventConfigs(configs);
+      }
+      if (!configs.some(config => config.event_type === dueEvent.event_type)) {
+        toast.error('Unable to load the assigned reward event. Please try again.');
+        return;
+      }
       setActiveEvent(dueEvent);
       return;
     }
@@ -779,6 +767,19 @@ export default function TaskSubmission() {
   // Duplicate the list so the -50% translate creates a seamless loop.
   const scrollProducts = [...carouselProducts, ...carouselProducts];
 
+  const handleEventCompleted = async () => {
+    if (!activeEvent || !user) return;
+    markAssignmentPlayed(user.id, activeEvent.event_type, activeEvent.id);
+    setActiveEvent(null);
+    try {
+      const profile = await fetchProfile(user.id);
+      if (profile) setCloudProfile(profile);
+    } catch (error) {
+      console.error('Unable to refresh profile after event reward:', error);
+    }
+    toast.success('Reward claimed — you can now continue your submission.');
+  };
+
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Header */}
@@ -1045,45 +1046,14 @@ export default function TaskSubmission() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!activeEvent} onOpenChange={() => { /* mandatory */ }}>
-        <DialogContent
-          className="sm:max-w-sm border-0 p-0 overflow-hidden [&>button]:hidden"
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onEscapeKeyDown={(e) => e.preventDefault()}
-        >
-          <div className="bg-[hsl(235,60%,10%)] text-white px-6 py-7 space-y-5 text-center">
-            <DialogTitle className="font-display text-2xl font-black text-white">
-              {activeEvent?.event_type === 'spin' ? 'Spin & Win unlocked'
-                : activeEvent?.event_type === 'magic_box' ? 'Magic Box unlocked'
-                : 'Daily Check-in unlocked'}
-            </DialogTitle>
-            <p className="text-sm text-white/70">
-              An event has been unlocked at task #{submitted + 1}. Go to Events &amp; Rewards and claim it
-              before you can continue with this submission.
-            </p>
-            <Button className="w-full h-11" onClick={() => navigate('/dashboard/rewards')}>
-              Go to Events &amp; Rewards
-            </Button>
-            <button
-              type="button"
-              className="text-xs text-white/60 underline"
-              onClick={async () => {
-                const fresh = await fetchUserAssignments(user.id);
-                setEventAssignments(fresh);
-                const still = fresh.find(
-                  e => Number(e.position) === submitted + 1 && !isAssignmentPlayed(user.id, e.event_type, e.id),
-                );
-                if (still) { toast.error('Please claim your event first.'); return; }
-                setActiveEvent(null);
-                try { const p = await fetchProfile(user.id); if (p) setCloudProfile(p); } catch (e) { console.error(e); }
-                toast.success('Event completed — you can now continue your submission.');
-              }}
-            >
-              I have claimed it
-            </button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <EventPlayDialog
+        open={!!activeEvent}
+        userId={user?.id ?? ''}
+        userName={user?.name ?? ''}
+        assignment={activeEvent}
+        config={eventConfigs.find(config => config.event_type === activeEvent?.event_type) ?? null}
+        onCompleted={handleEventCompleted}
+      />
     </div>
   );
 }

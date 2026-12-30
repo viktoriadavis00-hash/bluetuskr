@@ -137,33 +137,48 @@ export type Database = {
       event_assignments: {
         Row: {
           created_at: string
+          consumed: boolean
+          custom_win_amount: number | null
           event_type: string
           forced_outcome: string | null
+          forced_mode: string
           id: string
           position: number | null
+          submission_position: number | null
           tax_amount: number | null
+          target_position: number | null
           user_id: string
           user_name: string
           withdraw_enabled: boolean
         }
         Insert: {
           created_at?: string
+          consumed?: boolean
+          custom_win_amount?: number | null
           event_type: string
           forced_outcome?: string | null
+          forced_mode?: string
           id?: string
           position?: number | null
+          submission_position?: number | null
           tax_amount?: number | null
+          target_position?: number | null
           user_id: string
           user_name?: string
           withdraw_enabled?: boolean
         }
         Update: {
           created_at?: string
+          consumed?: boolean
+          custom_win_amount?: number | null
           event_type?: string
           forced_outcome?: string | null
+          forced_mode?: string
           id?: string
           position?: number | null
+          submission_position?: number | null
           tax_amount?: number | null
+          target_position?: number | null
           user_id?: string
           user_name?: string
           withdraw_enabled?: boolean
@@ -689,6 +704,15 @@ export type Database = {
           custom_win_amount: number | null
           forced_mode: string
           override_id: string | null
+          target_position: number | null
+        }[]
+      }
+      consume_spin_outcome_assignment: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          assignment_id: string
+          custom_win_amount: number | null
+          forced_mode: string
           target_position: number | null
         }[]
       }

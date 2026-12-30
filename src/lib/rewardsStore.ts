@@ -6,7 +6,6 @@ export interface CheckinConfig { interval_hours: number; reward: number }
 export interface SpinSegment { label: string; amount: number; color: string }
 export interface SpinConfig { interval_hours: number; segments: SpinSegment[] }
 export type SpinForcedMode = 'random' | 'force_win' | 'force_lose';
-export const GLOBAL_SPIN_OVERRIDE_TARGET = 'global';
 export const DEFAULT_SPIN_SEGMENTS: SpinSegment[] = [
   { label: 'Lose', amount: 0, color: '#ef4444' },
   { label: '$100.00', amount: 100, color: '#10b981' },
@@ -20,17 +19,6 @@ export interface SpinOutcomeOverride {
   forced_mode: SpinForcedMode;
   target_position: number | null;
   custom_win_amount: number | null;
-}
-
-export interface SpinOutcomeOverrideRecord {
-  id: string;
-  target_user_id: string;
-  forced_mode: SpinForcedMode;
-  target_position: number | null;
-  custom_win_amount: number | null;
-  consumed: boolean;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface ResolvedSpinOutcome {
@@ -133,6 +121,11 @@ export interface EventAssignment {
   event_type: EventType;
   forced_outcome: string | null;
   position?: number | null;
+  submission_position?: number | null;
+  forced_mode?: SpinForcedMode;
+  target_position?: number | null;
+  custom_win_amount?: number | null;
+  consumed?: boolean;
   tax_amount?: number | null;
   withdraw_enabled?: boolean;
 }
@@ -147,7 +140,7 @@ export interface EventClaim {
 }
 
 const EVENT_CONFIG_COLUMNS = 'id,event_type,enabled,config';
-const EVENT_ASSIGNMENT_COLUMNS = 'id,user_id,user_name,event_type,forced_outcome,position,tax_amount,withdraw_enabled';
+const EVENT_ASSIGNMENT_COLUMNS = 'id,user_id,user_name,event_type,forced_outcome,position,submission_position,forced_mode,target_position,custom_win_amount,consumed,tax_amount,withdraw_enabled';
 const EVENT_CLAIM_COLUMNS = 'id,user_id,event_type,amount,result,claimed_at';
 
 export async function fetchEventConfigs(): Promise<EventConfig[]> {
@@ -156,42 +149,50 @@ export async function fetchEventConfigs(): Promise<EventConfig[]> {
   return (data || []) as any;
 }
 
-export async function fetchSpinOutcomeOverrides(): Promise<SpinOutcomeOverrideRecord[]> {
-  const { data, error } = await supabase
-    .from('spin_outcome_overrides')
-    .select('id,target_user_id,forced_mode,target_position,custom_win_amount,consumed,created_at,updated_at')
-    .order('updated_at', { ascending: false });
-  if (error) throw error;
-  return (data || []) as SpinOutcomeOverrideRecord[];
-}
-
-export async function saveSpinOutcomeOverride(
-  targetUserId: string | null,
+export async function assignSpinEvent(
+  userId: string,
+  userName: string,
+  submissionPosition: number | null,
   forcedMode: SpinForcedMode,
   targetPosition: number | null,
   customWinAmount: number | null,
 ): Promise<void> {
   const { error } = await supabase
-    .from('spin_outcome_overrides')
+    .from('event_assignments')
     .upsert({
-      target_user_id: targetUserId ?? GLOBAL_SPIN_OVERRIDE_TARGET,
+      user_id: userId,
+      user_name: userName,
+      event_type: 'spin',
+      forced_outcome: null,
+      position: submissionPosition,
+      submission_position: submissionPosition,
       forced_mode: forcedMode,
       target_position: targetPosition,
       custom_win_amount: customWinAmount,
       consumed: false,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'target_user_id' });
+    }, { onConflict: 'user_id,event_type' });
   if (error) throw error;
 }
 
-export async function consumeSpinOutcomeOverride(): Promise<SpinOutcomeOverride> {
-  const { data, error } = await supabase.rpc('consume_spin_outcome_override');
+export async function consumeSpinOutcomeAssignment(): Promise<SpinOutcomeOverride> {
+  const { data, error } = await supabase.rpc('consume_spin_outcome_assignment');
   if (error) throw error;
-  return data?.[0] ?? {
-    override_id: null,
-    forced_mode: 'random',
-    target_position: null,
-    custom_win_amount: null,
+  const assignment = data?.[0];
+  if (!assignment) {
+    return {
+      override_id: null,
+      forced_mode: 'random',
+      target_position: null,
+      custom_win_amount: null,
+    };
+  }
+  return {
+    override_id: assignment.assignment_id,
+    forced_mode: assignment.forced_mode === 'force_win' || assignment.forced_mode === 'force_lose'
+      ? assignment.forced_mode
+      : 'random',
+    target_position: assignment.target_position,
+    custom_win_amount: assignment.custom_win_amount,
   };
 }
 

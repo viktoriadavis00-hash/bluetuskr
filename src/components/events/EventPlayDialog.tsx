@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import SpinWheel from './SpinWheel';
 import MagicBoxVisual from './MagicBoxVisual';
 import {
-  recordClaim, consumeSpinOutcomeOverride, resolveSpinOutcome, getSpinAngleForPosition,
+  recordClaim, consumeSpinOutcomeAssignment, resolveSpinOutcome, getSpinAngleForPosition,
   type EventAssignment, type EventConfig, type SpinSegment, type MagicTier,
 } from '@/lib/rewardsStore';
 import { addToBalance } from '@/lib/profileStore';
@@ -63,7 +63,7 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
     if (busy || spinning || segments.length === 0) return;
     setBusy(true); setSpinning(true);
     try {
-      const override = await consumeSpinOutcomeOverride();
+      const override = await consumeSpinOutcomeAssignment();
       const outcome = resolveSpinOutcome(segments, override);
       setSpinDisplaySegments(outcome.segments);
       setAngle(getSpinAngleForPosition(outcome.position, segments.length, angle));
