@@ -6,7 +6,10 @@ import { Label } from '@/components/ui/label';
 import { Plus, Trash2, Users, CalendarCheck, Sparkles, Gift, Loader2, Save } from 'lucide-react';
 import {
   fetchEventConfigs, updateEventConfig, fetchEventAssignments, assignEvent, unassignEvent,
-  type EventConfig, type EventAssignment, type EventType, type SpinSegment, type MagicTier,
+  fetchSpinOutcomeOverrides, saveSpinOutcomeOverride, spinSegmentAmount, DEFAULT_SPIN_SEGMENTS,
+  GLOBAL_SPIN_OVERRIDE_TARGET,
+  type EventConfig, type EventAssignment, type EventType, type CheckinConfig, type SpinConfig, type SpinSegment, type MagicTier,
+  type SpinForcedMode, type SpinOutcomeOverrideRecord,
 } from '@/lib/rewardsStore';
 import { fetchAllProfiles, type ProfileData } from '@/lib/profileStore';
 import { toast } from 'sonner';
@@ -24,15 +27,29 @@ export default function EventsRewards() {
   const [configs, setConfigs] = useState<EventConfig[]>([]);
   const [assignments, setAssignments] = useState<EventAssignment[]>([]);
   const [profiles, setProfiles] = useState<ProfileData[]>([]);
+  const [spinOverrides, setSpinOverrides] = useState<SpinOutcomeOverrideRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [assignDialog, setAssignDialog] = useState<{ open: boolean; type: EventType | null }>({ open: false, type: null });
   const [search, setSearch] = useState('');
   const [forcedTier, setForcedTier] = useState<Record<string, string>>({});
   const [positions, setPositions] = useState<Record<string, string>>({});
+  const [spinTargetUserId, setSpinTargetUserId] = useState(GLOBAL_SPIN_OVERRIDE_TARGET);
+  const [forcedMode, setForcedMode] = useState<SpinForcedMode>('random');
+  const [spinTargetPosition, setSpinTargetPosition] = useState('2');
+  const [customWinAmount, setCustomWinAmount] = useState('');
 
   const reload = async () => {
-    const [c, a, p] = await Promise.all([fetchEventConfigs(), fetchEventAssignments(), fetchAllProfiles()]);
-    setConfigs(c); setAssignments(a); setProfiles(p); setLoading(false);
+    try {
+      const [c, a, p, o] = await Promise.all([
+        fetchEventConfigs(), fetchEventAssignments(), fetchAllProfiles(), fetchSpinOutcomeOverrides(),
+      ]);
+      setConfigs(c); setAssignments(a); setProfiles(p); setSpinOverrides(o);
+    } catch (error) {
+      console.error('Unable to load Spin & Win configuration:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to load Spin & Win configuration.');
+    } finally {
+      setLoading(false);
+    }
   };
   useEffect(() => {
     void reload();
@@ -40,10 +57,21 @@ export default function EventsRewards() {
       .channel('admin-events-rewards')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'event_configs' }, () => { void reload(); })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'event_assignments' }, () => { void reload(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'spin_outcome_overrides' }, () => { void reload(); })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => { void reload(); })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, []);
+
+  useEffect(() => {
+    const override = spinOverrides.find(row => row.target_user_id === spinTargetUserId);
+    setForcedMode(override?.forced_mode ?? 'random');
+    setSpinTargetPosition(
+      override?.target_position?.toString() ??
+      (override?.forced_mode === 'force_lose' ? 'any' : '2'),
+    );
+    setCustomWinAmount(override?.custom_win_amount?.toString() ?? '');
+  }, [spinTargetUserId, spinOverrides]);
 
   const cfg = (t: EventType) => configs.find(c => c.event_type === t);
   const setCfg = (t: EventType, updater: (c: EventConfig) => EventConfig) =>
@@ -53,6 +81,73 @@ export default function EventsRewards() {
     const c = cfg(t); if (!c) return;
     try { await updateEventConfig(t, { enabled: c.enabled, config: c.config }); toast.success('Saved'); }
     catch (e: any) { toast.error(e.message || 'Save failed'); }
+  };
+
+  const saveSpinConfiguration = async () => {
+    const c = cfg('spin');
+    if (!c) return;
+    const conf = c.config as SpinConfig;
+    const segs: SpinSegment[] = Array.isArray(conf.segments) && conf.segments.length
+      ? conf.segments
+      : DEFAULT_SPIN_SEGMENTS;
+    if (segs.length === 0) {
+      toast.error('Add at least one wheel segment before saving.');
+      return;
+    }
+    if (segs.some(segment =>
+      segment.label.trim().toLowerCase() === 'win' && spinSegmentAmount(segment) <= 0,
+    )) {
+      toast.error('Enter a positive payout for every Win segment before saving.');
+      return;
+    }
+
+    let targetPosition: number | null = null;
+    let winAmount: number | null = null;
+    if (forcedMode === 'force_win') {
+      targetPosition = Number(spinTargetPosition);
+      const targetSegment = segs[targetPosition - 1];
+      winAmount = Number(customWinAmount);
+      if (!targetSegment || spinSegmentAmount(targetSegment) <= 0) {
+        toast.error('Choose a winning segment for the forced target position.');
+        return;
+      }
+      if (!Number.isFinite(winAmount) || winAmount <= 0) {
+        toast.error('The forced win amount must be greater than $0.00.');
+        return;
+      }
+    } else if (forcedMode === 'force_lose') {
+      const losingPositions = segs
+        .map((segment, index) => spinSegmentAmount(segment) <= 0 ? index + 1 : null)
+        .filter((position): position is number => position !== null);
+      if (losingPositions.length === 0) {
+        toast.error('Add at least one Lose segment before forcing a loss.');
+        return;
+      }
+      if (spinTargetPosition !== 'any') {
+        targetPosition = Number(spinTargetPosition);
+        if (!losingPositions.includes(targetPosition)) {
+          toast.error('Choose a Lose segment for the forced target position.');
+          return;
+        }
+      }
+    }
+
+    try {
+      await updateEventConfig('spin', {
+        config: { ...conf, segments: segs },
+      });
+      await saveSpinOutcomeOverride(
+        spinTargetUserId === GLOBAL_SPIN_OVERRIDE_TARGET ? null : spinTargetUserId,
+        forcedMode,
+        targetPosition,
+        winAmount,
+      );
+      toast.success('Spin & Win configuration saved');
+      await reload();
+    } catch (error) {
+      console.error('Unable to save Spin & Win configuration:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to save Spin & Win configuration.');
+    }
   };
 
   const toggleEnabled = async (t: EventType, enabled: boolean) => {
@@ -84,7 +179,7 @@ export default function EventsRewards() {
   // ----- Renderers per event type -----
   const renderCheckin = () => {
     const c = cfg('checkin'); if (!c) return null;
-    const conf = c.config as any;
+    const conf = c.config as CheckinConfig;
     return (
       <div className="grid grid-cols-2 gap-3">
         <div>
@@ -105,29 +200,204 @@ export default function EventsRewards() {
 
   const renderSpin = () => {
     const c = cfg('spin'); if (!c) return null;
-    const conf = c.config as any;
-    const segs: SpinSegment[] = conf.segments || [];
+    const conf = c.config as SpinConfig;
+    const segs: SpinSegment[] = Array.isArray(conf.segments) && conf.segments.length
+      ? conf.segments
+      : DEFAULT_SPIN_SEGMENTS;
+    const winningPositions = segs
+      .map((segment, index) => spinSegmentAmount(segment) > 0 ? index + 1 : null)
+      .filter((position): position is number => position !== null);
+    const losingPositions = segs
+      .map((segment, index) => spinSegmentAmount(segment) <= 0 ? index + 1 : null)
+      .filter((position): position is number => position !== null);
     const updateSeg = (i: number, patch: Partial<SpinSegment>) => {
       const next = segs.map((s, idx) => idx === i ? { ...s, ...patch } : s);
       setCfg('spin', cc => ({ ...cc, config: { ...conf, segments: next } }));
     };
     return (
-      <div className="space-y-2">
-        <p className="text-xs text-muted-foreground">Configure wheel segments — the label is the prize (e.g. "$800"). Labels without a number (e.g. "Lose") pay nothing.</p>
-        {segs.map((s, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <input type="color" value={s.color} onChange={e => updateSeg(i, { color: e.target.value })} className="h-9 w-9 rounded border cursor-pointer" />
-            <Input value={s.label} onChange={e => updateSeg(i, { label: e.target.value })} placeholder="Label" className="flex-1" />
-            <Button size="icon" variant="ghost" onClick={() => {
-              setCfg('spin', cc => ({ ...cc, config: { ...conf, segments: segs.filter((_, idx) => idx !== i) } }));
-            }}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+      <div className="space-y-4">
+        <section className="rounded-lg border bg-muted/20 p-3 space-y-3">
+          <div>
+            <p className="text-sm font-semibold">Forced Spin Outcome Mode</p>
+            <p className="text-xs text-muted-foreground">Override natural odds for one spin by the selected user or globally.</p>
           </div>
-        ))}
-        <div className="flex gap-2 pt-2">
-          <Button variant="outline" size="sm" className="flex-1" onClick={() => {
-            setCfg('spin', cc => ({ ...cc, config: { ...conf, segments: [...segs, { label: '$100', amount: 0, color: '#3b82f6' }] } }));
+          <div className="grid gap-2 md:grid-cols-3">
+            {([
+              ['random', 'Random (Natural Odds)'],
+              ['force_win', 'Force Win (Target Position)'],
+              ['force_lose', 'Force Lose'],
+            ] as [SpinForcedMode, string][]).map(([mode, label]) => (
+              <Button
+                key={mode}
+                type="button"
+                variant={forcedMode === mode ? 'default' : 'outline'}
+                className={`h-auto min-h-14 justify-start whitespace-normal text-left ${
+                  forcedMode === mode && mode === 'force_win' ? 'bg-emerald-600 hover:bg-emerald-700' : ''
+                }`}
+                onClick={() => {
+                  setForcedMode(mode);
+                  if (mode === 'force_win') {
+                    const position = winningPositions[0];
+                    if (position) {
+                      setSpinTargetPosition(String(position));
+                      setCustomWinAmount(String(spinSegmentAmount(segs[position - 1])));
+                    }
+                  }
+                  if (mode === 'force_lose') setSpinTargetPosition('any');
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          {forcedMode === 'force_win' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label className="text-xs">Target Position</Label>
+                <Select
+                  value={winningPositions.includes(Number(spinTargetPosition)) ? spinTargetPosition : undefined}
+                  onValueChange={position => {
+                    setSpinTargetPosition(position);
+                    setCustomWinAmount(String(spinSegmentAmount(segs[Number(position) - 1])));
+                  }}
+                  disabled={winningPositions.length === 0}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select a winning position" /></SelectTrigger>
+                  <SelectContent>
+                    {winningPositions.map(position => (
+                      <SelectItem key={position} value={String(position)}>
+                        Position #{position} — Win (${spinSegmentAmount(segs[position - 1]).toFixed(2)})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Edit Win Amount ($)</Label>
+                <Input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={customWinAmount}
+                  onChange={e => setCustomWinAmount(e.target.value)}
+                  placeholder="100.00"
+                />
+              </div>
+            </div>
+          )}
+          {forcedMode === 'force_lose' && (
+            <div className="space-y-1 sm:max-w-sm">
+              <Label className="text-xs">Target Lose Position</Label>
+              <Select value={losingPositions.includes(Number(spinTargetPosition)) ? spinTargetPosition : 'any'} onValueChange={setSpinTargetPosition}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any Lose position</SelectItem>
+                  {losingPositions.map(position => (
+                    <SelectItem key={position} value={String(position)}>Position #{position} — Lose</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-lg border bg-muted/20 p-3 space-y-2">
+          <div>
+            <p className="text-sm font-semibold">Wheel Segments &amp; Positions</p>
+            <p className="text-xs text-muted-foreground">The payout amount is displayed on the wheel. Use the outcome selector to switch a segment between Win and Lose.</p>
+          </div>
+          {segs.map((s, i) => {
+            const isWin = s.label.trim().toLowerCase() === 'win' || spinSegmentAmount(s) > 0;
+            const forcedTarget = (forcedMode === 'force_win' || forcedMode === 'force_lose')
+              && spinTargetPosition !== 'any'
+              && Number(spinTargetPosition) === i + 1;
+            return (
+              <div
+                key={i}
+                className={`flex flex-wrap items-center gap-2 rounded-md border p-2 ${
+                  forcedTarget ? 'border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40' : ''
+                }`}
+              >
+                <input
+                  type="color"
+                  value={s.color}
+                  onChange={e => updateSeg(i, { color: e.target.value })}
+                  className="h-9 w-9 rounded border cursor-pointer"
+                  aria-label={`Position ${i + 1} color`}
+                />
+                <span className="min-w-24 text-xs text-muted-foreground">Position #{i + 1}</span>
+                <Select
+                  value={isWin ? 'win' : 'lose'}
+                  onValueChange={value => updateSeg(i, value === 'win'
+                    ? { label: 'Win', amount: 100 }
+                    : { label: 'Lose', amount: 0 })}
+                >
+                  <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="lose">Lose</SelectItem>
+                    <SelectItem value="win">Win</SelectItem>
+                  </SelectContent>
+                </Select>
+                {isWin && (
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={s.amount > 0 ? s.amount : ''}
+                    onChange={e => {
+                      const amount = e.target.value === '' ? 0 : Number(e.target.value);
+                      updateSeg(i, {
+                        amount,
+                        label: amount > 0 ? `$${amount.toFixed(2)}` : 'Win',
+                      });
+                      if (forcedMode === 'force_win' && Number(spinTargetPosition) === i + 1) {
+                        setCustomWinAmount(e.target.value);
+                      }
+                    }}
+                    className="w-32"
+                    aria-label={`Position ${i + 1} win amount`}
+                    placeholder="Payout"
+                  />
+                )}
+                <span className={`ml-auto rounded-full px-2 py-1 text-[11px] ${
+                  isWin ? 'bg-amber-500/15 text-amber-700' : 'bg-red-500/10 text-red-600'
+                }`}>
+                  Pos #{i + 1} • {isWin ? 'Win' : 'Lose'}{forcedTarget ? ' (Forced Target)' : ''}
+                </span>
+                <Button size="icon" variant="ghost" onClick={() => {
+                  setCfg('spin', cc => ({ ...cc, config: { ...conf, segments: segs.filter((_, idx) => idx !== i) } }));
+                }} aria-label={`Delete position ${i + 1}`}>
+                  <Trash2 className="h-4 w-4 text-destructive" />
+                </Button>
+              </div>
+            );
+          })}
+          <Button variant="outline" size="sm" onClick={() => {
+            setCfg('spin', cc => ({
+              ...cc,
+              config: { ...conf, segments: [...segs, { label: 'Lose', amount: 0, color: '#3b82f6' }] },
+            }));
           }}><Plus className="h-4 w-4 mr-1" /> Add Segment</Button>
-          <Button size="sm" onClick={() => saveConfig('spin')}><Save className="h-4 w-4 mr-1" />Save</Button>
+        </section>
+
+        <div className="flex flex-wrap items-end gap-2 border-t pt-3">
+          <div className="min-w-56 flex-1 space-y-1">
+            <Label className="text-xs">Target User</Label>
+            <Select value={spinTargetUserId} onValueChange={setSpinTargetUserId}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={GLOBAL_SPIN_OVERRIDE_TARGET}>Global</SelectItem>
+                {profiles.map(profile => (
+                  <SelectItem key={profile.user_id} value={profile.user_id}>
+                    {profile.name} (@{profile.username})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button onClick={saveSpinConfiguration}>
+            <Save className="h-4 w-4 mr-1" /> Save Configuration
+          </Button>
         </div>
       </div>
     );

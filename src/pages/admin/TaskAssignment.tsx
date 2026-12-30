@@ -1126,7 +1126,7 @@ export default function TaskAssignment() {
             const targetUser = assignedUsers.find(a => a.userId === eventUserId);
             const cfg = eventConfigs.find(c => c.event_type === eventType);
             const tiers: MagicTier[] = (cfg?.config as any)?.tiers || [];
-            const segments: any[] = (cfg?.config as any)?.segments || [];
+
             return (
               <div className="space-y-3 mt-2">
                 <p className="text-sm text-muted-foreground">
@@ -1176,18 +1176,6 @@ export default function TaskAssignment() {
                       <SelectTrigger><SelectValue placeholder="Select tier" /></SelectTrigger>
                       <SelectContent>
                         {tiers.map(t => <SelectItem key={t.key} value={t.key}>{t.icon} {t.label} (${t.amount})</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                {eventType === 'spin' && segments.length > 0 && (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Forced outcome (optional)</Label>
-                    <Select value={eventOutcome} onValueChange={setEventOutcome}>
-                      <SelectTrigger><SelectValue placeholder="Random" /></SelectTrigger>
-                      <SelectContent>
-                        {segments.map((s: any, i: number) => <SelectItem key={i} value={s.label}>{s.label}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   </div>

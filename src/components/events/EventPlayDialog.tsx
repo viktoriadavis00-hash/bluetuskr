@@ -5,7 +5,8 @@ import { toast } from 'sonner';
 import SpinWheel from './SpinWheel';
 import MagicBoxVisual from './MagicBoxVisual';
 import {
-  recordClaim, type EventAssignment, type EventConfig, type SpinSegment, type MagicTier,
+  recordClaim, consumeSpinOutcomeOverride, resolveSpinOutcome, getSpinAngleForPosition,
+  type EventAssignment, type EventConfig, type SpinSegment, type MagicTier,
 } from '@/lib/rewardsStore';
 import { addToBalance } from '@/lib/profileStore';
 import { recordRewardReceipt } from '@/lib/rewardReceipts';
@@ -25,6 +26,7 @@ interface Props {
  */
 export default function EventPlayDialog({ open, userId, userName, assignment, config, onCompleted }: Props) {
   const [angle, setAngle] = useState(0);
+  const [spinDisplaySegments, setSpinDisplaySegments] = useState<SpinSegment[] | null>(null);
   const [spinning, setSpinning] = useState(false);
   const [boxState, setBoxState] = useState<'idle' | 'shaking' | 'opened'>('idle');
   const [boxPick, setBoxPick] = useState<number | null>(null);
@@ -34,7 +36,7 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
 
   useEffect(() => {
     if (open) {
-      setAngle(0); setSpinning(false); setBoxState('idle');
+      setAngle(0); setSpinDisplaySegments(null); setSpinning(false); setBoxState('idle');
       setBoxPick(null); setBoxPrize(null); setResult(null); setBusy(false);
     }
   }, [open, assignment?.id]);
@@ -48,7 +50,8 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
   const settle = async (amount: number, label: string) => {
     await recordClaim(userId, type, amount, label);
     if (amount > 0) {
-      await addToBalance(userId, amount);
+      const credited = await addToBalance(userId, amount);
+      if (!credited && type === 'spin') throw new Error('The Spin & Win payout could not be credited.');
       await recordRewardReceipt(userId, userName, type, amount);
     }
     setResult(amount > 0 ? `${label} — +$${amount.toFixed(2)}` : `${label} — no win this time`);
@@ -56,15 +59,30 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
     setBusy(false);
   };
 
-  const doSpin = () => {
+  const doSpin = async () => {
     if (busy || spinning || segments.length === 0) return;
     setBusy(true); setSpinning(true);
-    const forcedIdx = segments.findIndex(s => s.label === assignment.forced_outcome);
-    const idx = forcedIdx >= 0 ? forcedIdx : Math.floor(Math.random() * segments.length);
-    const segDeg = 360 / segments.length;
-    const jitter = (Math.random() - 0.5) * segDeg * 0.6;
-    setAngle(360 * 7 + (360 - (idx * segDeg + segDeg / 2)) + jitter);
-    setTimeout(() => { setSpinning(false); settle(segments[idx].amount, segments[idx].label); }, 5300);
+    try {
+      const override = await consumeSpinOutcomeOverride();
+      const outcome = resolveSpinOutcome(segments, override);
+      setSpinDisplaySegments(outcome.segments);
+      setAngle(getSpinAngleForPosition(outcome.position, segments.length, angle));
+      window.setTimeout(async () => {
+        setSpinning(false);
+        try {
+          await settle(outcome.amount, outcome.label);
+        } catch (error) {
+          console.error('Unable to settle Spin & Win:', error);
+          toast.error(error instanceof Error ? error.message : 'Spin & Win could not be settled.');
+          setBusy(false);
+        }
+      }, 5300);
+    } catch (error) {
+      console.error('Unable to start Spin & Win:', error);
+      toast.error(error instanceof Error ? error.message : 'Spin & Win could not be started.');
+      setBusy(false);
+      setSpinning(false);
+    }
   };
 
   const doOpen = (pick: number) => {
@@ -103,7 +121,7 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
             <p className="text-xs text-white/60">{subtitle}</p>
           </div>
 
-          {type === 'spin' && <SpinWheel segments={segments} angle={angle} spinning={spinning} />}
+          {type === 'spin' && <SpinWheel segments={spinDisplaySegments || segments} angle={angle} spinning={spinning} />}
           {type === 'magic_box' && (
             <MagicBoxVisual state={boxState} selected={boxPick} prize={boxPrize} imageUrl={conf.image_url} onSelect={doOpen} />
           )}

@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { SpinSegment } from '@/lib/rewardsStore';
+import { displaySpinSegmentLabel, type SpinSegment } from '@/lib/rewardsStore';
 
 interface Props {
   segments: SpinSegment[];
@@ -119,7 +119,7 @@ export default function SpinWheel({ segments, angle, spinning, size = 280, durat
                   transform={`rotate(${mid}, ${tx}, ${ty})`}
                   style={{ paintOrder: 'stroke', stroke: 'rgba(0,0,0,.35)', strokeWidth: 0.8 }}
                 >
-                  {seg.label}
+                  {displaySpinSegmentLabel(seg)}
                 </text>
               </g>
             );

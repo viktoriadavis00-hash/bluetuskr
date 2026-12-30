@@ -1,4 +1,4 @@
-CREATE TABLE public.premium_task_assignments (
+CREATE TABLE IF NOT EXISTS public.premium_task_assignments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL,
   assigned_group TEXT NOT NULL CHECK (btrim(assigned_group) <> ''),
@@ -11,33 +11,52 @@ CREATE TABLE public.premium_task_assignments (
   CHECK ((status = 'used') = used)
 );
 
-CREATE UNIQUE INDEX premium_task_assignments_pending_position_idx
+ALTER TABLE public.premium_task_assignments
+  ADD COLUMN IF NOT EXISTS id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL,
+  ADD COLUMN IF NOT EXISTS assigned_group TEXT NOT NULL CHECK (btrim(assigned_group) <> ''),
+  ADD COLUMN IF NOT EXISTS position INTEGER NOT NULL CHECK (position > 0),
+  ADD COLUMN IF NOT EXISTS product JSONB NOT NULL,
+  ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'used', 'cancelled')),
+  ADD COLUMN IF NOT EXISTS used BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
+
+CREATE UNIQUE INDEX IF NOT EXISTS premium_task_assignments_pending_position_idx
   ON public.premium_task_assignments (user_id, position)
   WHERE status = 'pending' AND used = false;
 
-CREATE INDEX premium_task_assignments_user_group_status_idx
+CREATE INDEX IF NOT EXISTS premium_task_assignments_user_group_status_idx
   ON public.premium_task_assignments (user_id, assigned_group, status, position);
 
 ALTER TABLE public.premium_task_assignments ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.premium_task_assignments TO authenticated;
 GRANT ALL ON public.premium_task_assignments TO service_role;
 
+DROP POLICY IF EXISTS "Users and admins can read premium task assignments"
+  ON public.premium_task_assignments;
 CREATE POLICY "Users and admins can read premium task assignments"
   ON public.premium_task_assignments
   FOR SELECT TO authenticated
   USING (user_id = auth.uid()::text OR public.is_admin(auth.uid()));
 
+DROP POLICY IF EXISTS "Admins can insert premium task assignments"
+  ON public.premium_task_assignments;
 CREATE POLICY "Admins can insert premium task assignments"
   ON public.premium_task_assignments
   FOR INSERT TO authenticated
   WITH CHECK (public.is_admin(auth.uid()));
 
+DROP POLICY IF EXISTS "Admins can update premium task assignments"
+  ON public.premium_task_assignments;
 CREATE POLICY "Admins can update premium task assignments"
   ON public.premium_task_assignments
   FOR UPDATE TO authenticated
   USING (public.is_admin(auth.uid()))
   WITH CHECK (public.is_admin(auth.uid()));
 
+DROP POLICY IF EXISTS "Admins can delete premium task assignments"
+  ON public.premium_task_assignments;
 CREATE POLICY "Admins can delete premium task assignments"
   ON public.premium_task_assignments
   FOR DELETE TO authenticated
@@ -140,6 +159,7 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS submissions_enforce_assigned_task ON public.submissions;
 CREATE TRIGGER submissions_enforce_assigned_task
   BEFORE INSERT ON public.submissions
   FOR EACH ROW

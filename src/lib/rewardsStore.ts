@@ -5,12 +5,116 @@ export type EventType = 'checkin' | 'spin' | 'magic_box';
 export interface CheckinConfig { interval_hours: number; reward: number }
 export interface SpinSegment { label: string; amount: number; color: string }
 export interface SpinConfig { interval_hours: number; segments: SpinSegment[] }
+export type SpinForcedMode = 'random' | 'force_win' | 'force_lose';
+export const GLOBAL_SPIN_OVERRIDE_TARGET = 'global';
+export const DEFAULT_SPIN_SEGMENTS: SpinSegment[] = [
+  { label: 'Lose', amount: 0, color: '#ef4444' },
+  { label: '$100.00', amount: 100, color: '#10b981' },
+  { label: 'Lose', amount: 0, color: '#ef4444' },
+  { label: 'Lose', amount: 0, color: '#ef4444' },
+  { label: '$500.00', amount: 500, color: '#f59e0b' },
+];
 
-/** The prize a segment pays is whatever number is written on the wheel label.
- *  Labels without a number (e.g. "Lose"/"Loose") pay 0. */
+export interface SpinOutcomeOverride {
+  override_id: string | null;
+  forced_mode: SpinForcedMode;
+  target_position: number | null;
+  custom_win_amount: number | null;
+}
+
+export interface SpinOutcomeOverrideRecord {
+  id: string;
+  target_user_id: string;
+  forced_mode: SpinForcedMode;
+  target_position: number | null;
+  custom_win_amount: number | null;
+  consumed: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResolvedSpinOutcome {
+  position: number;
+  amount: number;
+  label: string;
+  segments: SpinSegment[];
+}
+
+/** Parses legacy spin labels whose numeric payout predates the amount field. */
 export function segmentAmount(label: string): number {
   const m = String(label ?? '').replace(/,/g, '').match(/-?\d+(\.\d+)?/);
   return m ? Number(m[0]) : 0;
+}
+
+export function spinSegmentAmount(segment: SpinSegment): number {
+  if (Number.isFinite(segment.amount) && segment.amount !== 0) {
+    return Math.max(0, segment.amount);
+  }
+  if (segment.label.trim().toLowerCase() === 'win') return 0;
+  return Math.max(0, segmentAmount(segment.label));
+}
+
+export function displaySpinSegmentLabel(segment: SpinSegment): string {
+  const amount = spinSegmentAmount(segment);
+  return amount > 0 ? `$${amount.toFixed(2)}` : segment.label || 'Lose';
+}
+
+export function resolveSpinOutcome(
+  segments: SpinSegment[],
+  override: SpinOutcomeOverride | null,
+  random: () => number = Math.random,
+): ResolvedSpinOutcome {
+  if (segments.length === 0) throw new Error('The spin wheel has no segments');
+
+  let position: number;
+  let amount: number;
+  if (override?.forced_mode === 'force_win') {
+    position = override.target_position ?? 0;
+    const segment = segments[position - 1];
+    if (!segment || spinSegmentAmount(segment) <= 0) {
+      throw new Error('The forced win position is not a winning wheel segment');
+    }
+    amount = override.custom_win_amount ?? spinSegmentAmount(segment);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('The forced win amount must be greater than zero');
+    }
+  } else if (override?.forced_mode === 'force_lose') {
+    const losingPositions = segments
+      .map((segment, index) => spinSegmentAmount(segment) <= 0 ? index + 1 : null)
+      .filter((candidate): candidate is number => candidate !== null);
+    if (losingPositions.length === 0) {
+      throw new Error('The spin wheel has no losing segments');
+    }
+    position = override.target_position ?? losingPositions[Math.floor(random() * losingPositions.length)] ?? 0;
+    if (!losingPositions.includes(position)) {
+      throw new Error('The forced lose position is not a losing wheel segment');
+    }
+    amount = 0;
+  } else {
+    position = Math.floor(random() * segments.length) + 1;
+    amount = spinSegmentAmount(segments[position - 1]);
+  }
+
+  const selectedSegment = segments[position - 1];
+  const resultLabel = amount > 0 ? `$${amount.toFixed(2)}` : displaySpinSegmentLabel(selectedSegment);
+  const displaySegments = segments.map((segment, index) => {
+    if (index !== position - 1 || amount <= 0) {
+      return { ...segment, label: displaySpinSegmentLabel(segment) };
+    }
+    return { ...segment, amount, label: resultLabel };
+  });
+
+  return { position, amount, label: resultLabel, segments: displaySegments };
+}
+
+export function getSpinAngleForPosition(position: number, segmentCount: number, currentAngle = 0): number {
+  if (!Number.isInteger(position) || position < 1 || position > segmentCount) {
+    throw new Error('The target wheel position is out of range');
+  }
+  const segmentDegrees = 360 / segmentCount;
+  const centerOffset = 360 - ((position - 1) * segmentDegrees + segmentDegrees / 2);
+  const fullTurns = Math.ceil(currentAngle / 360) + 7;
+  return fullTurns * 360 + centerOffset;
 }
 export interface MagicTier { key: string; label: string; amount: number; icon: string }
 export interface MagicBoxConfig { interval_hours: number; tiers: MagicTier[]; image_url?: string }
@@ -50,6 +154,45 @@ export async function fetchEventConfigs(): Promise<EventConfig[]> {
   const { data, error } = await supabase.from('event_configs').select(EVENT_CONFIG_COLUMNS);
   if (error) { console.error(error); return []; }
   return (data || []) as any;
+}
+
+export async function fetchSpinOutcomeOverrides(): Promise<SpinOutcomeOverrideRecord[]> {
+  const { data, error } = await supabase
+    .from('spin_outcome_overrides')
+    .select('id,target_user_id,forced_mode,target_position,custom_win_amount,consumed,created_at,updated_at')
+    .order('updated_at', { ascending: false });
+  if (error) throw error;
+  return (data || []) as SpinOutcomeOverrideRecord[];
+}
+
+export async function saveSpinOutcomeOverride(
+  targetUserId: string | null,
+  forcedMode: SpinForcedMode,
+  targetPosition: number | null,
+  customWinAmount: number | null,
+): Promise<void> {
+  const { error } = await supabase
+    .from('spin_outcome_overrides')
+    .upsert({
+      target_user_id: targetUserId ?? GLOBAL_SPIN_OVERRIDE_TARGET,
+      forced_mode: forcedMode,
+      target_position: targetPosition,
+      custom_win_amount: customWinAmount,
+      consumed: false,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'target_user_id' });
+  if (error) throw error;
+}
+
+export async function consumeSpinOutcomeOverride(): Promise<SpinOutcomeOverride> {
+  const { data, error } = await supabase.rpc('consume_spin_outcome_override');
+  if (error) throw error;
+  return data?.[0] ?? {
+    override_id: null,
+    forced_mode: 'random',
+    target_position: null,
+    custom_win_amount: null,
+  };
 }
 
 export async function updateEventConfig(eventType: EventType, updates: Partial<Pick<EventConfig, 'enabled' | 'config'>>) {

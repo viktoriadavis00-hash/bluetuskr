@@ -224,6 +224,39 @@ export type Database = {
         }
         Relationships: []
       }
+      spin_outcome_overrides: {
+        Row: {
+          consumed: boolean
+          created_at: string
+          custom_win_amount: number | null
+          forced_mode: string
+          id: string
+          target_position: number | null
+          target_user_id: string
+          updated_at: string
+        }
+        Insert: {
+          consumed?: boolean
+          created_at?: string
+          custom_win_amount?: number | null
+          forced_mode?: string
+          id?: string
+          target_position?: number | null
+          target_user_id?: string
+          updated_at?: string
+        }
+        Update: {
+          consumed?: boolean
+          created_at?: string
+          custom_win_amount?: number | null
+          forced_mode?: string
+          id?: string
+          target_position?: number | null
+          target_user_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       platform_settings: {
         Row: {
           key: string
@@ -650,6 +683,15 @@ export type Database = {
       get_email_by_username: { Args: { _username: string }; Returns: string }
       get_login_email: { Args: { _identifier: string }; Returns: string }
       is_admin: { Args: { _user_id: string }; Returns: boolean }
+      consume_spin_outcome_override: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          custom_win_amount: number | null
+          forced_mode: string
+          override_id: string | null
+          target_position: number | null
+        }[]
+      }
     }
     Enums: {
       [_ in never]: never

@@ -4,9 +4,10 @@ import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import {
-  fetchEventConfigs, fetchUserAssignments, fetchUserClaims, recordClaim, segmentAmount,
+  fetchEventConfigs, fetchUserAssignments, fetchUserClaims, recordClaim,
+  consumeSpinOutcomeOverride, resolveSpinOutcome, getSpinAngleForPosition,
   readPlayedKeys, markAssignmentPlayed,
-  type EventConfig, type EventAssignment, type EventClaim, type SpinConfig, type MagicBoxConfig, type CheckinConfig,
+  type EventConfig, type EventAssignment, type EventClaim, type SpinConfig, type SpinSegment, type MagicBoxConfig, type CheckinConfig,
 } from '@/lib/rewardsStore';
 import { addToBalance, getBalance } from '@/lib/profileStore';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -25,6 +26,7 @@ export default function Rewards() {
   const [loading, setLoading] = useState(true);
   const [spinning, setSpinning] = useState(false);
   const [spinAngle, setSpinAngle] = useState(0);
+  const [spinDisplaySegments, setSpinDisplaySegments] = useState<SpinSegment[] | null>(null);
   const [openingBox, setOpeningBox] = useState(false);
   const [boxResult, setBoxResult] = useState<string | null>(null);
   const [boxPick, setBoxPick] = useState<number | null>(null);
@@ -122,26 +124,41 @@ export default function Rewards() {
     const spinAssignment = assignedFor('spin');
     if (!user || !spinAssignment || spinning || segments.length === 0) return;
     setSpinning(true);
+    let outcome;
+    try {
+      const override = await consumeSpinOutcomeOverride();
+      outcome = resolveSpinOutcome(segments, override);
+    } catch (error) {
+      console.error('Unable to start Spin & Win:', error);
+      toast.error(error instanceof Error ? error.message : 'Spin & Win could not be started.');
+      setSpinning(false);
+      return;
+    }
     const before = await getBalance(user.id);
     const taxSet = spinAssignment.tax_amount ?? null;
-    const forcedIdx = segments.findIndex(s => s.label === spinAssignment.forced_outcome);
-    const idx = forcedIdx >= 0 ? forcedIdx : Math.floor(Math.random() * segments.length);
-    const seg = segments[idx];
-    const segAmt = segmentAmount(seg.label);
-    const segDeg = 360 / segments.length;
-    const jitter = (Math.random() - 0.5) * segDeg * 0.6;
-    const target = 360 * 7 + (360 - (idx * segDeg + segDeg / 2)) + jitter;
-    setSpinAngle(target);
+    setSpinDisplaySegments(outcome.segments);
+    setSpinAngle(getSpinAngleForPosition(outcome.position, segments.length, spinAngle));
     markDone('spin', spinAssignment.id);
     setTimeout(async () => {
-      await recordClaim(user.id, 'spin', segAmt, seg.label);
-      if (segAmt > 0) await addToBalance(user.id, segAmt);
-      await recordRewardReceipt(user.id, user.name, 'spin', segAmt);
-      toast[segAmt > 0 ? 'success' : 'error'](segAmt > 0 ? `You won ${seg.label}!` : 'Better luck next time!');
-      savePayout({ label: `Spin & Win — ${seg.label}`, amount: segAmt, before, tax: taxSet, assignmentId: spinAssignment.id });
-      setSpinning(false);
-      setClaimedNow(true);
-      reload();
+      try {
+        await recordClaim(user.id, 'spin', outcome.amount, outcome.label);
+        if (outcome.amount > 0) {
+          const credited = await addToBalance(user.id, outcome.amount);
+          if (!credited) throw new Error('The Spin & Win payout could not be credited.');
+        }
+        await recordRewardReceipt(user.id, user.name, 'spin', outcome.amount);
+        toast[outcome.amount > 0 ? 'success' : 'error'](
+          outcome.amount > 0 ? `You won ${outcome.label}!` : 'Better luck next time!',
+        );
+        savePayout({ label: `Spin & Win — ${outcome.label}`, amount: outcome.amount, before, tax: taxSet, assignmentId: spinAssignment.id });
+      } catch (error) {
+        console.error('Unable to settle Spin & Win:', error);
+        toast.error(error instanceof Error ? error.message : 'Spin & Win could not be settled.');
+      } finally {
+        setSpinning(false);
+        setClaimedNow(true);
+        reload();
+      }
     }, 5300);
   };
 
@@ -322,7 +339,7 @@ export default function Rewards() {
         </div>
         {spinEnabled && spinAssigned && segments.length > 0 && (
             <div className="space-y-4">
-              <SpinWheel segments={segments} angle={spinAngle} spinning={spinning} />
+              <SpinWheel segments={spinDisplaySegments || segments} angle={spinAngle} spinning={spinning} />
               <Button className="w-full" onClick={handleSpin} disabled={spinning || spinPlayed}>
                 {spinning ? 'Spinning…' : spinPlayed ? 'Already spun' : 'Spin'}
               </Button>
