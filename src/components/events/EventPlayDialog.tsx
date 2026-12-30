@@ -5,7 +5,8 @@ import { toast } from 'sonner';
 import SpinWheel from './SpinWheel';
 import MagicBoxVisual from './MagicBoxVisual';
 import {
-  recordClaim, consumeSpinOutcomeAssignment, resolveSpinOutcome, getSpinAngleForPosition,
+  recordClaim, consumeSpinOutcomeAssignment, consumeMagicBoxAssignment,
+  resolveSpinOutcome, resolveMagicBoxOutcome, getSpinAngleForPosition,
   type EventAssignment, type EventConfig, type SpinSegment, type MagicTier,
 } from '@/lib/rewardsStore';
 import { addToBalance } from '@/lib/profileStore';
@@ -51,11 +52,17 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
     await recordClaim(userId, type, amount, label);
     if (amount > 0) {
       const credited = await addToBalance(userId, amount);
-      if (!credited && type === 'spin') throw new Error('The Spin & Win payout could not be credited.');
+      if (!credited && (type === 'spin' || type === 'magic_box')) {
+        throw new Error(`${type === 'spin' ? 'Spin & Win' : 'Magic Box'} reward could not be credited.`);
+      }
       await recordRewardReceipt(userId, userName, type, amount);
     }
-    setResult(amount > 0 ? `${label} — +$${amount.toFixed(2)}` : `${label} — no win this time`);
-    toast[amount > 0 ? 'success' : 'error'](amount > 0 ? `You won $${amount.toFixed(2)}!` : 'Better luck next time!');
+    setResult(amount > 0
+      ? `${label} — +$${amount.toFixed(2)}`
+      : type === 'magic_box' ? label : `${label} — no win this time`);
+    toast[amount > 0 ? 'success' : 'error'](
+      amount > 0 ? `You won $${amount.toFixed(2)}!` : type === 'magic_box' ? 'Magic Box: Lose' : 'Better luck next time!',
+    );
     setBusy(false);
   };
 
@@ -85,16 +92,41 @@ export default function EventPlayDialog({ open, userId, userName, assignment, co
     }
   };
 
-  const doOpen = (pick: number) => {
+  const doOpen = async (pick: number) => {
     if (busy || boxState !== 'idle') return;
-    setBusy(true); setBoxPick(pick); setBoxState('shaking');
-    const tier = tiers.find(t => t.key === assignment.forced_outcome) || tiers[0];
-    if (!tier) { setBusy(false); setBoxPick(null); setBoxState('idle'); return; }
-    setTimeout(() => {
-      setBoxState('opened');
-      setBoxPrize(tier.amount > 0 ? `+$${tier.amount.toFixed(2)}` : 'No win');
-      settle(tier.amount, `${tier.icon} ${tier.label}`);
-    }, 1700);
+    setBusy(true);
+    setBoxPick(pick);
+    try {
+      resolveMagicBoxOutcome(tiers, {
+        target_tier: assignment.target_tier ?? assignment.forced_outcome,
+        target_box_position: assignment.target_box_position ?? null,
+        custom_reward_amount: assignment.custom_reward_amount ?? null,
+      });
+      const consumed = await consumeMagicBoxAssignment();
+      const outcome = resolveMagicBoxOutcome(tiers, consumed);
+      setBoxState('shaking');
+      window.setTimeout(async () => {
+        setBoxState('opened');
+        setBoxPrize(outcome.amount > 0 ? `+$${outcome.amount.toFixed(2)}` : 'Lose');
+        try {
+          await settle(
+            outcome.amount,
+            outcome.amount > 0
+              ? `Box #${outcome.position} — ${outcome.tier.icon} ${outcome.tier.label}`
+              : `Box #${outcome.position} — Lose`,
+          );
+        } catch (error) {
+          console.error('Unable to settle Magic Box reward:', error);
+          toast.error(error instanceof Error ? error.message : 'Magic Box reward could not be settled.');
+          setBusy(false);
+        }
+      }, 1700);
+    } catch (error) {
+      console.error('Unable to open Magic Box:', error);
+      toast.error(error instanceof Error ? error.message : 'Magic Box could not be opened.');
+      setBusy(false);
+      setBoxPick(null);
+    }
   };
 
   const doCheckin = async () => {

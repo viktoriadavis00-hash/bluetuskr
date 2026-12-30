@@ -13,7 +13,7 @@ import { fetchPremiumWarehouseFromCloud, getPremiumProductsForLevel, subscribePr
 import { setUpgradeTarget, getUpgradeTarget, clearUpgradeTarget, getNextLevels } from '@/lib/upgradeStore';
 import { toast } from 'sonner';
 import { ArrowLeft, Plus, Trash2, XCircle, FileX, User, ArrowUpCircle, Search, Sparkles } from 'lucide-react';
-import { assignEvent, unassignEvent, setWithdrawEnabled, fetchEventConfigs, fetchUserAssignments, type EventType, type EventAssignment, type EventConfig, type MagicTier } from '@/lib/rewardsStore';
+import { assignEvent, unassignEvent, setWithdrawEnabled, fetchEventConfigs, fetchUserAssignments, type EventType, type EventAssignment, type EventConfig } from '@/lib/rewardsStore';
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllProfiles, adminUpdateProfile } from '@/lib/profileStore';
 import {
@@ -100,21 +100,19 @@ export default function TaskAssignment() {
   const [upgradeTargetUserId, setUpgradeTargetUserId] = useState('');
   const [upgradeTargetLevel, setUpgradeTargetLevel] = useState('');
 
-  // Event dialog (Spin & Win / Magic Box / Check-in at a submission position)
+  // Check-in assignment dialog at a submission position
   const [eventOpen, setEventOpen] = useState(false);
   const [eventUserId, setEventUserId] = useState('');
-  const [eventType, setEventType] = useState<EventType>('magic_box');
+  const [eventType, setEventType] = useState<EventType>('checkin');
   const [eventPosition, setEventPosition] = useState('');
-  const [eventOutcome, setEventOutcome] = useState('');
   const [eventTax, setEventTax] = useState('');
   const [eventConfigs, setEventConfigs] = useState<EventConfig[]>([]);
   const [userEvents, setUserEvents] = useState<EventAssignment[]>([]);
 
   const openEventDialog = async (userId: string) => {
     setEventUserId(userId);
-    setEventType('spin');
+    setEventType('checkin');
     setEventPosition('');
-    setEventOutcome('');
     setEventOpen(true);
     const [cfgs, assigns] = await Promise.all([fetchEventConfigs(), fetchUserAssignments(userId)]);
     setEventConfigs(cfgs);
@@ -1125,21 +1123,21 @@ export default function TaskAssignment() {
           {(() => {
             const targetUser = assignedUsers.find(a => a.userId === eventUserId);
             const cfg = eventConfigs.find(c => c.event_type === eventType);
-            const tiers: MagicTier[] = (cfg?.config as any)?.tiers || [];
-
             return (
               <div className="space-y-3 mt-2">
                 <p className="text-sm text-muted-foreground">
                   Pop an event for <span className="font-bold text-foreground">{targetUser?.userName}</span> at an exact
                   submission position. The user must complete the event before the task can continue.
                 </p>
+                <p className="text-xs text-muted-foreground">
+                  Assign Spin &amp; Win and Magic Box rewards in Events &amp; Rewards.
+                </p>
 
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Event</Label>
-                  <Select value={eventType} onValueChange={(v) => { setEventType(v as EventType); setEventOutcome(''); }}>
+                  <Select value={eventType} onValueChange={(v) => setEventType(v as EventType)}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="magic_box">Magic Box</SelectItem>
                       <SelectItem value="checkin">Check-in Bonus</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1171,22 +1169,10 @@ export default function TaskAssignment() {
                   </p>
                 </div>
 
-                {eventType === 'magic_box' && tiers.length > 0 && (
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">Forced outcome</Label>
-                    <Select value={eventOutcome} onValueChange={setEventOutcome}>
-                      <SelectTrigger><SelectValue placeholder="Select tier" /></SelectTrigger>
-                      <SelectContent>
-                        {tiers.map(t => <SelectItem key={t.key} value={t.key}>{t.icon} {t.label} (${t.amount})</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-
-                {userEvents.length > 0 && (
+                {userEvents.some(event => !event.consumed) && (
                   <div className="border-t pt-2 space-y-1">
                     <p className="text-xs font-semibold text-muted-foreground">Active events</p>
-                    {userEvents.map(ev => (
+                    {userEvents.filter(ev => !ev.consumed).map(ev => (
                       <div key={ev.id} className="flex items-center justify-between text-xs bg-muted/40 rounded px-2 py-1.5">
                         <span className="capitalize">
                           {ev.event_type.replace('_', ' ')}{ev.position ? ` — task #${ev.position}` : ' — rewards page'}
@@ -1235,17 +1221,13 @@ export default function TaskAssignment() {
                 toast.error(`Position must be within the user's ${targetUser.maxSubmissions} task submissions.`);
                 return;
               }
-              if (eventType === 'magic_box' && !eventOutcome) {
-                toast.error('Select the Magic Box outcome');
-                return;
-              }
               try {
                 const taxVal = eventTax.trim() === '' ? null : Number(eventTax);
                 if (taxVal !== null && (isNaN(taxVal) || taxVal < 0)) {
                   toast.error('Enter a valid tax amount');
                   return;
                 }
-                await assignEvent(eventUserId, targetUser.userName, eventType, eventOutcome || null, pos, taxVal);
+                await assignEvent(eventUserId, targetUser.userName, eventType, null, pos, taxVal);
                 setUserEvents(await fetchUserAssignments(eventUserId));
                 setEventOpen(false);
                 toast.success(`Event set — it will pop at task #${pos}`);

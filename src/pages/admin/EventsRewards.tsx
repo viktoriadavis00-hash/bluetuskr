@@ -5,9 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Plus, Trash2, Users, CalendarCheck, Sparkles, Gift, Loader2, Save } from 'lucide-react';
 import {
-  fetchEventConfigs, updateEventConfig, fetchEventAssignments, assignEvent, assignSpinEvent, unassignEvent,
+  fetchEventConfigs, updateEventConfig, fetchEventAssignments, assignEvent, assignMagicBoxEvent, assignSpinEvent, unassignEvent,
   spinSegmentAmount, DEFAULT_SPIN_SEGMENTS,
-  type EventConfig, type EventAssignment, type EventType, type CheckinConfig, type SpinConfig, type SpinSegment, type MagicTier,
+  type EventConfig, type EventAssignment, type EventType, type CheckinConfig, type MagicBoxConfig, type SpinConfig, type SpinSegment, type MagicTier,
   type SpinForcedMode,
 } from '@/lib/rewardsStore';
 import { fetchAllProfiles, type ProfileData } from '@/lib/profileStore';
@@ -29,7 +29,6 @@ export default function EventsRewards() {
   const [loading, setLoading] = useState(true);
   const [assignDialog, setAssignDialog] = useState<{ open: boolean; type: EventType | null }>({ open: false, type: null });
   const [search, setSearch] = useState('');
-  const [forcedTier, setForcedTier] = useState<Record<string, string>>({});
   const [positions, setPositions] = useState<Record<string, string>>({});
   const [spinAssignStep, setSpinAssignStep] = useState<1 | 2>(1);
   const [selectedSpinUserId, setSelectedSpinUserId] = useState('');
@@ -37,6 +36,11 @@ export default function EventsRewards() {
   const [spinForcedMode, setSpinForcedMode] = useState<SpinForcedMode>('random');
   const [spinTargetPosition, setSpinTargetPosition] = useState('2');
   const [spinCustomWinAmount, setSpinCustomWinAmount] = useState('');
+  const [magicAssignStep, setMagicAssignStep] = useState<1 | 2>(1);
+  const [selectedMagicUserId, setSelectedMagicUserId] = useState('');
+  const [magicSubmissionPosition, setMagicSubmissionPosition] = useState('');
+  const [magicTargetBoxPosition, setMagicTargetBoxPosition] = useState('1');
+  const [magicCustomRewardAmount, setMagicCustomRewardAmount] = useState('');
 
   const reload = async () => {
     try {
@@ -93,15 +97,14 @@ export default function EventsRewards() {
   };
 
   const assignedFor = (t: EventType) => assignments.filter(
-    a => a.event_type === t && (t !== 'spin' || !a.consumed),
+    a => a.event_type === t && ((t !== 'spin' && t !== 'magic_box') || !a.consumed),
   );
 
   const handleAssign = async (userId: string, userName: string, t: EventType) => {
     try {
-      const forced = t === 'magic_box' ? (forcedTier[userId] || (cfg('magic_box')?.config as any)?.tiers?.[0]?.key) : null;
       const posRaw = positions[userId];
       const pos = posRaw && !isNaN(Number(posRaw)) && Number(posRaw) >= 1 ? Number(posRaw) : null;
-      await assignEvent(userId, userName, t, forced, pos);
+      await assignEvent(userId, userName, t, null, pos);
       toast.success(`Assigned ${userName}`);
       reload();
     } catch (e: any) { toast.error(e.message); }
@@ -117,6 +120,11 @@ export default function EventsRewards() {
     return config?.segments?.length ? config.segments : DEFAULT_SPIN_SEGMENTS;
   };
 
+  const getMagicTiers = (): MagicTier[] => {
+    const config = cfg('magic_box')?.config as MagicBoxConfig | undefined;
+    return Array.isArray(config?.tiers) ? config.tiers : [];
+  };
+
   const openAssignDialog = (type: EventType) => {
     setAssignDialog({ open: true, type });
     setSearch('');
@@ -124,12 +132,17 @@ export default function EventsRewards() {
     setSelectedSpinUserId('');
     setSpinSubmissionPosition('');
     setSpinForcedMode('random');
+    setMagicAssignStep(1);
+    setSelectedMagicUserId('');
+    setMagicSubmissionPosition('');
   };
 
   const closeAssignDialog = () => {
     setAssignDialog({ open: false, type: null });
     setSpinAssignStep(1);
     setSelectedSpinUserId('');
+    setMagicAssignStep(1);
+    setSelectedMagicUserId('');
   };
 
   const selectSpinUser = (profile: ProfileData) => {
@@ -141,6 +154,55 @@ export default function EventsRewards() {
     setSpinForcedMode('random');
     setSpinTargetPosition(firstWinIndex >= 0 ? String(firstWinIndex + 1) : '');
     setSpinCustomWinAmount(firstWinIndex >= 0 ? String(spinSegmentAmount(segments[firstWinIndex])) : '');
+  };
+
+  const selectMagicUser = (profile: ProfileData) => {
+    const tiers = getMagicTiers();
+    setSelectedMagicUserId(profile.user_id);
+    setMagicAssignStep(2);
+    setMagicSubmissionPosition('');
+    setMagicTargetBoxPosition(tiers.length ? '1' : '');
+    setMagicCustomRewardAmount(tiers.length ? String(tiers[0].amount) : '');
+  };
+
+  const handleAssignMagicBox = async () => {
+    const profile = profiles.find(item => item.user_id === selectedMagicUserId);
+    if (!profile) return;
+    const tiers = getMagicTiers();
+    const submissionPosition = magicSubmissionPosition.trim() ? Number(magicSubmissionPosition) : null;
+    if (submissionPosition !== null && (!Number.isInteger(submissionPosition) || submissionPosition < 1)) {
+      toast.error('Submission position must be a positive whole number.');
+      return;
+    }
+
+    const targetBoxPosition = Number(magicTargetBoxPosition);
+    const targetTier = tiers[targetBoxPosition - 1];
+    const customRewardAmount = magicCustomRewardAmount.trim() ? Number(magicCustomRewardAmount) : Number.NaN;
+    if (!targetTier) {
+      toast.error('Choose a configured Magic Box tier.');
+      return;
+    }
+    if (!Number.isFinite(customRewardAmount) || customRewardAmount < 0) {
+      toast.error('Custom reward amount must be zero or greater.');
+      return;
+    }
+
+    try {
+      await assignMagicBoxEvent(
+        profile.user_id,
+        profile.name,
+        submissionPosition,
+        targetTier.key,
+        targetBoxPosition,
+        customRewardAmount,
+      );
+      toast.success(`Assigned Magic Box to ${profile.name}`);
+      closeAssignDialog();
+      await reload();
+    } catch (error) {
+      console.error('Unable to assign Magic Box:', error);
+      toast.error(error instanceof Error ? error.message : 'Unable to assign Magic Box.');
+    }
   };
 
   const handleAssignSpin = async () => {
@@ -332,6 +394,7 @@ export default function EventsRewards() {
         </div>
         {tiers.map((t, i) => (
           <div key={i} className="flex items-center gap-2">
+            <span className="w-12 shrink-0 text-xs text-muted-foreground">Box #{i + 1}</span>
             <Input value={t.icon} onChange={e => updateTier(i, { icon: e.target.value })} className="w-14 text-center" />
             <Input value={t.key} onChange={e => updateTier(i, { key: e.target.value })} placeholder="key" className="w-24" />
             <Input value={t.label} onChange={e => updateTier(i, { label: e.target.value })} placeholder="Label" className="flex-1" />
@@ -383,8 +446,18 @@ export default function EventsRewards() {
               <div key={a.id} className="flex items-center justify-between text-xs bg-muted/40 rounded px-2 py-1.5">
                 <span>
                   {a.user_name}
-                  {t === 'magic_box' && a.forced_outcome ? ` — ${a.forced_outcome}` : ''}
-                  {a.position ? ` — pops at task #${a.position}` : ' — available in Rewards page'}
+                  {t === 'magic_box' && (a.target_tier || a.forced_outcome)
+                    ? ` — Box #${a.target_box_position ?? '?'} ${a.target_tier ?? a.forced_outcome}${
+                      a.custom_reward_amount === null || a.custom_reward_amount === undefined
+                        ? ''
+                        : a.custom_reward_amount === 0
+                          ? ' (Lose)'
+                          : ` ($${Number(a.custom_reward_amount).toFixed(2)})`
+                    }`
+                    : ''}
+                  {(a.submission_position ?? a.position)
+                    ? ` — pops at task #${a.submission_position ?? a.position}`
+                    : ' — available in Rewards page'}
                 </span>
                 <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => handleUnassign(a.user_id, t)}>
                   <Trash2 className="h-3 w-3 text-destructive" />
@@ -401,8 +474,9 @@ export default function EventsRewards() {
     !search || p.name.toLowerCase().includes(search.toLowerCase()) || p.username.toLowerCase().includes(search.toLowerCase())
   );
   const dialogType = assignDialog.type;
-  const tiers: MagicTier[] = (cfg('magic_box')?.config as any)?.tiers || [];
+  const tiers = getMagicTiers();
   const selectedSpinUser = profiles.find(profile => profile.user_id === selectedSpinUserId);
+  const selectedMagicUser = profiles.find(profile => profile.user_id === selectedMagicUserId);
   const spinSegments = getSpinSegments();
   const spinWinningPositions = spinSegments
     .map((segment, index) => spinSegmentAmount(segment) > 0 ? index + 1 : null)
@@ -416,7 +490,7 @@ export default function EventsRewards() {
       {(['checkin','spin','magic_box'] as EventType[]).map(t => <div key={t}>{renderEvent(t)}</div>)}
 
       <Dialog open={assignDialog.open} onOpenChange={open => { if (!open) closeAssignDialog(); }}>
-        <DialogContent className={dialogType === 'spin' ? 'max-w-2xl' : 'max-w-md'}>
+        <DialogContent className={dialogType === 'spin' || dialogType === 'magic_box' ? 'max-w-2xl' : 'max-w-md'}>
           {dialogType === 'spin' ? (
             spinAssignStep === 1 ? (
               <>
@@ -589,10 +663,129 @@ export default function EventsRewards() {
                 </div>
               </>
             )
+          ) : dialogType === 'magic_box' ? (
+            magicAssignStep === 1 ? (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Assign users to Magic Box</DialogTitle>
+                </DialogHeader>
+                <p className="text-sm text-muted-foreground">
+                  Select a user to configure their task submission position and target Magic Box reward.
+                </p>
+                <Input
+                  placeholder="Search users..."
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                />
+                <div className="max-h-[420px] overflow-y-auto divide-y rounded-lg border">
+                  {filtered.map(profile => {
+                    const already = assignedFor('magic_box').some(assignment => assignment.user_id === profile.user_id);
+                    return (
+                      <div key={profile.user_id} className="flex items-center gap-3 px-3 py-2.5">
+                        <div className="h-9 w-9 shrink-0 rounded-full bg-muted flex items-center justify-center text-xs font-semibold">
+                          {profile.avatar_url
+                            ? <img src={profile.avatar_url} alt="" className="h-9 w-9 rounded-full object-cover" />
+                            : profile.name.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{profile.name}</p>
+                          <p className="truncate text-xs text-muted-foreground">@{profile.username}</p>
+                        </div>
+                        {already ? (
+                          <Button size="sm" variant="secondary" disabled>Assigned</Button>
+                        ) : (
+                          <Button size="sm" onClick={() => selectMagicUser(profile)}>Select -&gt;</Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {filtered.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No users found</p>}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={() => setMagicAssignStep(1)}>
+                    &lt;- Back
+                  </Button>
+                  <DialogHeader>
+                    <DialogTitle>
+                      Configure Magic Box — {selectedMagicUser?.name} (@{selectedMagicUser?.username})
+                    </DialogTitle>
+                  </DialogHeader>
+                </div>
+
+                <section className="space-y-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">Task Submission Trigger Position</h3>
+                    <Label className="mt-2 block text-xs">Submission Position (optional)</Label>
+                  </div>
+                  <Input
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="e.g. 21"
+                    value={magicSubmissionPosition}
+                    onChange={e => setMagicSubmissionPosition(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Pop up automatically at this exact task submission. Leave empty for Rewards page only.
+                  </p>
+                </section>
+
+                <section className="space-y-3 border-t pt-3">
+                  <div>
+                    <h3 className="text-sm font-semibold">Target Magic Box Tier &amp; Reward</h3>
+                    <p className="text-xs text-muted-foreground">Select which mystery box tier/position this user will open.</p>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Target Box Position / Tier</Label>
+                      <Select
+                        value={magicTargetBoxPosition}
+                        onValueChange={position => {
+                          const tier = tiers[Number(position) - 1];
+                          setMagicTargetBoxPosition(position);
+                          setMagicCustomRewardAmount(tier ? String(tier.amount) : '');
+                        }}
+                        disabled={tiers.length === 0}
+                      >
+                        <SelectTrigger><SelectValue placeholder="Select a box tier" /></SelectTrigger>
+                        <SelectContent>
+                          {tiers.map((tier, index) => (
+                            <SelectItem key={`${tier.key}-${index}`} value={String(index + 1)}>
+                              Box #{index + 1} — {tier.label} — {Number(tier.amount) === 0
+                                ? 'Lose ($0.00)'
+                                : `$${Number(tier.amount).toFixed(2)}`}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Custom Reward Amount ($)</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={magicCustomRewardAmount}
+                        onChange={e => setMagicCustomRewardAmount(e.target.value)}
+                      />
+                      <p className="text-xs text-muted-foreground">Set amount to 0 for "Lose".</p>
+                    </div>
+                  </div>
+                </section>
+
+                <div className="flex justify-end gap-2 border-t pt-3">
+                  <Button variant="outline" onClick={closeAssignDialog}>Cancel</Button>
+                  <Button onClick={handleAssignMagicBox}>Assign Magic Box</Button>
+                </div>
+              </>
+            )
           ) : (
             <>
               <DialogHeader><DialogTitle>Assign users to {dialogType ? META[dialogType].label : ''}</DialogTitle></DialogHeader>
-              <Input placeholder="Search users…" value={search} onChange={e => setSearch(e.target.value)} />
+              <Input placeholder="Search users..." value={search} onChange={e => setSearch(e.target.value)} />
               <p className="text-xs text-muted-foreground">
                 Set a position to make the event pop up automatically at that exact task submission. Leave empty for the Rewards page only.
               </p>
@@ -605,14 +798,6 @@ export default function EventsRewards() {
                         <p className="text-sm font-medium truncate">{p.name}</p>
                         <p className="text-xs text-muted-foreground truncate">@{p.username}</p>
                       </div>
-                      {dialogType === 'magic_box' && !already && (
-                        <Select value={forcedTier[p.user_id] || tiers[0]?.key} onValueChange={v => setForcedTier(s => ({ ...s, [p.user_id]: v }))}>
-                          <SelectTrigger className="w-28 h-8 text-xs"><SelectValue placeholder="Tier" /></SelectTrigger>
-                          <SelectContent>
-                            {tiers.map(t => <SelectItem key={t.key} value={t.key}>{t.icon} {t.label}</SelectItem>)}
-                          </SelectContent>
-                        </Select>
-                      )}
                       {!already && (
                         <Input
                           type="number"

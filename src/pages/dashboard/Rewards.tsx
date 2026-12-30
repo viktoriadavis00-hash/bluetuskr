@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import {
   fetchEventConfigs, fetchUserAssignments, fetchUserClaims, recordClaim,
-  consumeSpinOutcomeAssignment, resolveSpinOutcome, getSpinAngleForPosition,
+  consumeSpinOutcomeAssignment, consumeMagicBoxAssignment, resolveSpinOutcome, resolveMagicBoxOutcome, getSpinAngleForPosition,
   readPlayedKeys, markAssignmentPlayed,
   type EventConfig, type EventAssignment, type EventClaim, type SpinConfig, type SpinSegment, type MagicBoxConfig, type CheckinConfig,
 } from '@/lib/rewardsStore';
@@ -76,7 +76,7 @@ export default function Rewards() {
 
   const cfgFor = (t: EventConfig['event_type']) => configs.find(c => c.event_type === t);
   const rawAssignedFor = (t: EventConfig['event_type']) => assignments.find(a =>
-    a.event_type === t && (t !== 'spin' || !a.consumed),
+    a.event_type === t && ((t !== 'spin' && t !== 'magic_box') || !a.consumed),
   );
   /** True once the current assignment has been played — the card stays visible
    *  (only an admin deleting the assignment removes it) but controls are dead. */
@@ -173,34 +173,72 @@ export default function Rewards() {
   const boxCfg = cfgFor('magic_box');
   const boxConf = (boxCfg?.config || { tiers: [] }) as MagicBoxConfig;
   const tiers = boxConf.tiers || [];
+  const pendingBoxAssignment = rawAssignedFor('magic_box');
+  const boxSubmissionPosition = pendingBoxAssignment?.submission_position ?? pendingBoxAssignment?.position;
+  const boxPositionLocked = boxSubmissionPosition !== null
+    && boxSubmissionPosition !== undefined
+    && Number(boxSubmissionPosition) > 0;
   const boxAssignment = assignedFor('magic_box');
-  const boxAssigned = !!rawAssignedFor('magic_box') || openingBox || !!boxResult;
-  const boxPlayed = playedFor('magic_box');
+  const boxAssigned = !!pendingBoxAssignment || openingBox || !!boxResult;
+  const boxPlayed = openingBox || !!boxResult || playedFor('magic_box');
   const boxEnabled = !!boxCfg?.enabled;
 
   const handleOpenBox = async (pick: number) => {
-    if (!user || !boxAssignment || openingBox) return;
+    if (!user || !boxAssignment || boxPositionLocked || openingBox) return;
     if (boxResult) return;
     setBoxPick(pick);
     setOpeningBox(true);
     setBoxResult(null);
-    markDone('magic_box', boxAssignment.id);
-    const before = await getBalance(user.id);
-    const taxSet = boxAssignment.tax_amount ?? null;
-    const tier = tiers.find(t => t.key === boxAssignment.forced_outcome) || tiers[0];
-    if (!tier) { setOpeningBox(false); return; }
-    setTimeout(async () => {
-      await recordClaim(user.id, 'magic_box', tier.amount, tier.label);
-      if (tier.amount > 0) await addToBalance(user.id, tier.amount);
-      await recordRewardReceipt(user.id, user.name, 'magic_box', tier.amount);
-      setBoxPrize(tier.amount > 0 ? `+$${tier.amount.toFixed(2)}` : 'No win');
-      setBoxResult(`${tier.icon} ${tier.label} — ${tier.amount > 0 ? `+$${tier.amount.toFixed(2)}` : 'Lose'}`);
-      toast[tier.amount > 0 ? 'success' : 'error'](`${tier.label}: ${tier.amount > 0 ? `+$${tier.amount.toFixed(2)}` : 'Lose'}`);
-      savePayout({ label: `Magic Box — ${tier.label}`, amount: tier.amount, before, tax: taxSet, assignmentId: boxAssignment.id });
+    try {
+      resolveMagicBoxOutcome(tiers, {
+        target_tier: boxAssignment.target_tier ?? boxAssignment.forced_outcome,
+        target_box_position: boxAssignment.target_box_position ?? null,
+        custom_reward_amount: boxAssignment.custom_reward_amount ?? null,
+      });
+      const assignment = await consumeMagicBoxAssignment();
+      const outcome = resolveMagicBoxOutcome(tiers, assignment);
+      markDone('magic_box', boxAssignment.id);
+      const before = await getBalance(user.id);
+      const taxSet = boxAssignment.tax_amount ?? null;
+      setTimeout(async () => {
+        try {
+          await recordClaim(user.id, 'magic_box', outcome.amount, outcome.label);
+          if (outcome.amount > 0) {
+            const credited = await addToBalance(user.id, outcome.amount);
+            if (!credited) throw new Error('The Magic Box reward could not be credited.');
+            await recordRewardReceipt(user.id, user.name, 'magic_box', outcome.amount);
+          }
+          setBoxPrize(outcome.amount > 0 ? `+$${outcome.amount.toFixed(2)}` : 'Lose');
+          setBoxResult(outcome.amount > 0
+            ? `Box #${outcome.position} — ${outcome.tier.icon} ${outcome.tier.label} — +$${outcome.amount.toFixed(2)}`
+            : `Box #${outcome.position} — ${outcome.tier.icon} Lose`);
+          toast[outcome.amount > 0 ? 'success' : 'error'](
+            outcome.amount > 0
+              ? `${outcome.tier.label}: +$${outcome.amount.toFixed(2)}`
+              : 'Magic Box: Lose',
+          );
+          savePayout({
+            label: `Magic Box — ${outcome.label}`,
+            amount: outcome.amount,
+            before,
+            tax: taxSet,
+            assignmentId: boxAssignment.id,
+          });
+          setClaimedNow(true);
+        } catch (error) {
+          console.error('Unable to settle Magic Box reward:', error);
+          toast.error(error instanceof Error ? error.message : 'Magic Box reward could not be settled.');
+        } finally {
+          setOpeningBox(false);
+          reload();
+        }
+      }, 1700);
+    } catch (error) {
+      console.error('Unable to open Magic Box:', error);
+      toast.error(error instanceof Error ? error.message : 'Magic Box could not be opened.');
       setOpeningBox(false);
-      setClaimedNow(true);
-      reload();
-    }, 1700);
+      setBoxPick(null);
+    }
   };
 
   const UNAVAILABLE_MSG: Record<string, string> = {
@@ -377,7 +415,7 @@ export default function Rewards() {
             <h2 className="font-display font-bold">Magic Box</h2>
             <p className="text-xs text-muted-foreground">Open your mystery reward</p>
           </div>
-          <LockBadge open={boxEnabled && boxAssigned && !boxPlayed} />
+          <LockBadge open={boxEnabled && boxAssigned && !boxPositionLocked && !boxPlayed} />
         </div>
         {boxEnabled && boxAssigned && (
             <div className="space-y-3">
@@ -387,12 +425,15 @@ export default function Rewards() {
                   selected={boxPick}
                   prize={boxPrize}
                   imageUrl={boxConf.image_url}
-                  onSelect={boxPlayed ? () => {} : handleOpenBox}
+                  onSelect={boxPlayed || boxPositionLocked ? () => {} : handleOpenBox}
                 />
                 {boxResult && <p className="mt-3 font-display font-bold text-lg">{boxResult}</p>}
               </div>
               <p className="text-center text-xs text-muted-foreground">
-                {openingBox ? 'Opening…' : (boxResult || boxPlayed) ? 'Box opened' : 'Tap a box to open it'}
+                {openingBox ? 'Opening…'
+                  : boxResult || boxPlayed ? 'Box opened'
+                  : boxPositionLocked ? `This box unlocks automatically at task #${boxSubmissionPosition}.`
+                  : 'Tap a box to open it'}
               </p>
             </div>
           )}

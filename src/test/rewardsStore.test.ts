@@ -4,7 +4,9 @@ vi.mock('@/integrations/supabase/client', () => ({ supabase: {} }));
 
 import {
   getSpinAngleForPosition,
+  resolveMagicBoxOutcome,
   resolveSpinOutcome,
+  type MagicTier,
   type SpinSegment,
 } from '@/lib/rewardsStore';
 
@@ -14,6 +16,12 @@ const segments: SpinSegment[] = [
   { label: 'Lose', amount: 0, color: '#ef4444' },
   { label: 'Lose', amount: 0, color: '#ef4444' },
   { label: '$500.00', amount: 500, color: '#f59e0b' },
+];
+
+const magicTiers: MagicTier[] = [
+  { key: 'bronze', label: 'Bronze', amount: 0.5, icon: '🥉' },
+  { key: 'silver', label: 'Silver', amount: 1.5, icon: '🥈' },
+  { key: 'gold', label: 'Gold', amount: 3, icon: '🥇' },
 ];
 
 describe('Spin & Win forced outcomes', () => {
@@ -65,5 +73,50 @@ describe('Spin & Win forced outcomes', () => {
   it('points the wheel to the center of the exact one-based position', () => {
     expect(getSpinAngleForPosition(2, 5)).toBe(2772);
     expect(getSpinAngleForPosition(5, 5, 2772)).toBe(5436);
+  });
+});
+
+describe('Magic Box assigned outcomes', () => {
+  it('uses the assigned tier and exact custom reward amount', () => {
+    const outcome = resolveMagicBoxOutcome(magicTiers, {
+      target_tier: 'gold',
+      target_box_position: 3,
+      custom_reward_amount: 4.25,
+    });
+
+    expect(outcome.position).toBe(3);
+    expect(outcome.tier.label).toBe('Gold');
+    expect(outcome.amount).toBe(4.25);
+    expect(outcome.label).toBe('Gold');
+  });
+
+  it('treats a custom zero reward as Lose', () => {
+    const outcome = resolveMagicBoxOutcome(magicTiers, {
+      target_tier: 'silver',
+      target_box_position: 2,
+      custom_reward_amount: 0,
+    });
+
+    expect(outcome.amount).toBe(0);
+    expect(outcome.label).toBe('Lose');
+  });
+
+  it('resolves legacy tier positions when the tier key is missing', () => {
+    const outcome = resolveMagicBoxOutcome(magicTiers, {
+      target_tier: null,
+      target_box_position: 1,
+      custom_reward_amount: null,
+    });
+
+    expect(outcome.tier.key).toBe('bronze');
+    expect(outcome.amount).toBe(0.5);
+  });
+
+  it('rejects an assigned tier that was removed from configuration', () => {
+    expect(() => resolveMagicBoxOutcome(magicTiers, {
+      target_tier: 'removed-tier',
+      target_box_position: 2,
+      custom_reward_amount: 2,
+    })).toThrow('The assigned Magic Box tier is no longer configured');
   });
 });

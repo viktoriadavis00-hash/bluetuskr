@@ -145,6 +145,9 @@ export type Database = {
           id: string
           position: number | null
           submission_position: number | null
+          target_box_position: number | null
+          target_tier: string | null
+          custom_reward_amount: number | null
           tax_amount: number | null
           target_position: number | null
           user_id: string
@@ -161,6 +164,9 @@ export type Database = {
           id?: string
           position?: number | null
           submission_position?: number | null
+          target_box_position?: number | null
+          target_tier?: string | null
+          custom_reward_amount?: number | null
           tax_amount?: number | null
           target_position?: number | null
           user_id: string
@@ -177,6 +183,9 @@ export type Database = {
           id?: string
           position?: number | null
           submission_position?: number | null
+          target_box_position?: number | null
+          target_tier?: string | null
+          custom_reward_amount?: number | null
           tax_amount?: number | null
           target_position?: number | null
           user_id?: string
@@ -714,6 +723,15 @@ export type Database = {
           custom_win_amount: number | null
           forced_mode: string
           target_position: number | null
+        }[]
+      }
+      consume_magic_box_assignment: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          assignment_id: string
+          custom_reward_amount: number | null
+          target_box_position: number | null
+          target_tier: string | null
         }[]
       }
     }

@@ -106,6 +106,53 @@ export function getSpinAngleForPosition(position: number, segmentCount: number, 
 }
 export interface MagicTier { key: string; label: string; amount: number; icon: string }
 export interface MagicBoxConfig { interval_hours: number; tiers: MagicTier[]; image_url?: string }
+export interface MagicBoxOutcomeAssignment {
+  assignment_id?: string;
+  target_tier: string | null;
+  target_box_position: number | null;
+  custom_reward_amount: number | null;
+}
+export interface ResolvedMagicBoxOutcome {
+  position: number;
+  tier: MagicTier;
+  amount: number;
+  label: string;
+}
+
+export function resolveMagicBoxOutcome(
+  tiers: MagicTier[],
+  assignment: MagicBoxOutcomeAssignment,
+): ResolvedMagicBoxOutcome {
+  if (tiers.length === 0) throw new Error('The Magic Box has no configured tiers');
+
+  const positionIndex = assignment.target_box_position === null
+    ? -1
+    : assignment.target_box_position - 1;
+  const positionMatchesTier = positionIndex >= 0
+    && positionIndex < tiers.length
+    && (!assignment.target_tier || tiers[positionIndex].key === assignment.target_tier);
+  const index = positionMatchesTier
+    ? positionIndex
+    : assignment.target_tier
+      ? tiers.findIndex(tier => tier.key === assignment.target_tier)
+      : assignment.target_box_position === null
+        ? 0
+        : -1;
+  const tier = tiers[index];
+  if (!tier) throw new Error('The assigned Magic Box tier is no longer configured');
+
+  const amount = assignment.custom_reward_amount ?? tier.amount;
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error('The Magic Box reward amount must be zero or greater');
+  }
+
+  return {
+    position: index + 1,
+    tier,
+    amount,
+    label: amount === 0 ? 'Lose' : tier.label,
+  };
+}
 
 export interface EventConfig {
   id: string;
@@ -126,6 +173,9 @@ export interface EventAssignment {
   target_position?: number | null;
   custom_win_amount?: number | null;
   consumed?: boolean;
+  target_tier?: string | null;
+  target_box_position?: number | null;
+  custom_reward_amount?: number | null;
   tax_amount?: number | null;
   withdraw_enabled?: boolean;
 }
@@ -140,7 +190,7 @@ export interface EventClaim {
 }
 
 const EVENT_CONFIG_COLUMNS = 'id,event_type,enabled,config';
-const EVENT_ASSIGNMENT_COLUMNS = 'id,user_id,user_name,event_type,forced_outcome,position,submission_position,forced_mode,target_position,custom_win_amount,consumed,tax_amount,withdraw_enabled';
+const EVENT_ASSIGNMENT_COLUMNS = 'id,user_id,user_name,event_type,forced_outcome,position,submission_position,forced_mode,target_position,custom_win_amount,consumed,target_tier,target_box_position,custom_reward_amount,tax_amount,withdraw_enabled';
 const EVENT_CLAIM_COLUMNS = 'id,user_id,event_type,amount,result,claimed_at';
 
 export async function fetchEventConfigs(): Promise<EventConfig[]> {
@@ -174,6 +224,32 @@ export async function assignSpinEvent(
   if (error) throw error;
 }
 
+export async function assignMagicBoxEvent(
+  userId: string,
+  userName: string,
+  submissionPosition: number | null,
+  targetTier: string,
+  targetBoxPosition: number,
+  customRewardAmount: number,
+): Promise<void> {
+  const { error } = await supabase
+    .from('event_assignments')
+    .upsert({
+      user_id: userId,
+      user_name: userName,
+      event_type: 'magic_box',
+      forced_outcome: targetTier,
+      position: submissionPosition,
+      submission_position: submissionPosition,
+      target_tier: targetTier,
+      target_box_position: targetBoxPosition,
+      custom_reward_amount: customRewardAmount,
+      consumed: false,
+      tax_amount: null,
+    }, { onConflict: 'user_id,event_type' });
+  if (error) throw error;
+}
+
 export async function consumeSpinOutcomeAssignment(): Promise<SpinOutcomeOverride> {
   const { data, error } = await supabase.rpc('consume_spin_outcome_assignment');
   if (error) throw error;
@@ -193,6 +269,19 @@ export async function consumeSpinOutcomeAssignment(): Promise<SpinOutcomeOverrid
       : 'random',
     target_position: assignment.target_position,
     custom_win_amount: assignment.custom_win_amount,
+  };
+}
+
+export async function consumeMagicBoxAssignment(): Promise<MagicBoxOutcomeAssignment> {
+  const { data, error } = await supabase.rpc('consume_magic_box_assignment');
+  if (error) throw error;
+  const assignment = data?.[0];
+  if (!assignment) throw new Error('No active Magic Box assignment is available');
+  return {
+    assignment_id: assignment.assignment_id,
+    target_tier: assignment.target_tier,
+    target_box_position: assignment.target_box_position,
+    custom_reward_amount: assignment.custom_reward_amount,
   };
 }
 
